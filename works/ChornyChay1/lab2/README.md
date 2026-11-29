@@ -21,7 +21,8 @@
 ## Окружение
 
 Для сборки необходимы CMake 3.18+, CUDA Toolkit с `nvcc` и совместимый
-компилятор C++. Для замеров нужна cuBLAS, для проверок нужен Python с NumPy.
+компилятор C++. `submission` собирается с cuBLAS из CUDA Toolkit.
+Для проверок нужен Python с NumPy.
 Конфигурацию среды измерений можно получить следующими командами.
 Сам бенчмарк также печатает имя GPU и версии CUDA Runtime и cuBLAS.
 Замеры и проверки выполнены на Quadro RTX 6000 с CUDA Toolkit 12.9.86
@@ -51,6 +52,8 @@ cmake --build build --target submission
 `M N` и строки результата. Нулевая или отрицательная размерность считается
 ошибкой входа. По умолчанию используется `--mode tiled --tile 16`.
 Флаг `--tile` выбирает сторону блока `8`, `16` или `32` в обоих режимах.
+Отдельный запуск `./build/submission --benchmark` выполняет замеры
+умножения и тест конфликтов банков на сгенерированных данных.
 
 ```bash
 printf '%s\n' '2 3 2' '1 2 3' '4 5 6' '7 8' '9 10' '11 12' > build/lab2.txt
@@ -170,8 +173,8 @@ cuBLAS быстрее лучших собственных ядер пример�
 ### Полный запуск
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLAB2_BUILD_BENCHMARK=ON
-cmake --build build --target submission benchmark
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target submission
 python3 tests/check.py build/submission
-./build/benchmark
+./build/submission --benchmark
 ```
