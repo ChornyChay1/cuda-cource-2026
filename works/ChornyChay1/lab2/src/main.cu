@@ -180,10 +180,11 @@ void Run(const Options& options) {
   const Shape shape = input.shape;
   DeviceMatrices gpu;
   gpu.Upload(shape, input.a.data(), input.b.data());
-  LaunchMatmul(gpu.a, gpu.b, gpu.c, shape, options.tiled, options.tile);
+  LaunchMatmul(gpu.a.get(), gpu.b.get(), gpu.c.get(), shape, options.tiled,
+               options.tile);
   std::vector<float> result(ElementCount(shape.m, shape.n));
-  CheckCuda(cudaMemcpy(result.data(), gpu.c, result.size() * sizeof(float),
-                       cudaMemcpyDeviceToHost));
+  CheckCuda(cudaMemcpy(result.data(), gpu.c.get(),
+                       result.size() * sizeof(float), cudaMemcpyDeviceToHost));
   for (const float value : result) {
     if (!std::isfinite(value)) {
       throw std::runtime_error("The result is outside the finite FP32 range");

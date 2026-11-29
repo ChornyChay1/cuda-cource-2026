@@ -81,10 +81,10 @@ cudaFuncAttributes MatmulAttributes(bool tiled) {
   return attributes;
 }
 
-DeviceMatrices::~DeviceMatrices() {
-  cudaFree(c);
-  cudaFree(b);
-  cudaFree(a);
+DeviceBuffer AllocateDevice(std::size_t bytes) {
+  float* pointer = nullptr;
+  CheckCuda(cudaMalloc(&pointer, bytes));
+  return DeviceBuffer(pointer);
 }
 
 void DeviceMatrices::Upload(Shape shape, const float* host_a,
@@ -95,9 +95,9 @@ void DeviceMatrices::Upload(Shape shape, const float* host_a,
       static_cast<std::size_t>(shape.k) * shape.n * sizeof(float);
   const auto c_bytes =
       static_cast<std::size_t>(shape.m) * shape.n * sizeof(float);
-  CheckCuda(cudaMalloc(&a, a_bytes));
-  CheckCuda(cudaMalloc(&b, b_bytes));
-  CheckCuda(cudaMalloc(&c, c_bytes));
-  CheckCuda(cudaMemcpy(a, host_a, a_bytes, cudaMemcpyHostToDevice));
-  CheckCuda(cudaMemcpy(b, host_b, b_bytes, cudaMemcpyHostToDevice));
+  a = AllocateDevice(a_bytes);
+  b = AllocateDevice(b_bytes);
+  c = AllocateDevice(c_bytes);
+  CheckCuda(cudaMemcpy(a.get(), host_a, a_bytes, cudaMemcpyHostToDevice));
+  CheckCuda(cudaMemcpy(b.get(), host_b, b_bytes, cudaMemcpyHostToDevice));
 }

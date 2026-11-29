@@ -66,10 +66,11 @@ struct Blas {
     const float alpha = 1.0f;
     const float beta = 0.0f;
     // The row-major buffers look transposed to cuBLAS. Compute C^T = B^T A^T.
-    CheckBlas(cublasGemmEx(
-        handle, CUBLAS_OP_N, CUBLAS_OP_N, shape.n, shape.m, shape.k, &alpha,
-        gpu.b, CUDA_R_32F, shape.n, gpu.a, CUDA_R_32F, shape.k, &beta, gpu.c,
-        CUDA_R_32F, shape.n, CUBLAS_COMPUTE_32F_PEDANTIC, CUBLAS_GEMM_DEFAULT));
+    CheckBlas(cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, shape.n, shape.m,
+                           shape.k, &alpha, gpu.b.get(), CUDA_R_32F, shape.n,
+                           gpu.a.get(), CUDA_R_32F, shape.k, &beta, gpu.c.get(),
+                           CUDA_R_32F, shape.n, CUBLAS_COMPUTE_32F_PEDANTIC,
+                           CUBLAS_GEMM_DEFAULT));
   }
 };
 
@@ -83,7 +84,7 @@ void RunMatmul(const DeviceMatrices& gpu, Shape shape, int tile, bool tiled,
   if (blas != nullptr) {
     blas->Multiply(gpu, shape);
   } else {
-    LaunchMatmul(gpu.a, gpu.b, gpu.c, shape, tiled, tile);
+    LaunchMatmul(gpu.a.get(), gpu.b.get(), gpu.c.get(), shape, tiled, tile);
   }
 }
 
@@ -186,12 +187,12 @@ std::vector<float> ReadBankOutput(const float* output) {
 }
 
 void BenchmarkBanks(Stopwatch& timer) {
-  DeviceMatrices gpu;
-  CheckCuda(cudaMalloc(&gpu.c, kBankBlocks * kBankThreads * sizeof(float)));
-  const float compact_ms = TimeBankReads(gpu.c, 32, timer);
-  const auto compact = ReadBankOutput(gpu.c);
-  const float padded_ms = TimeBankReads(gpu.c, 33, timer);
-  if (compact != ReadBankOutput(gpu.c)) {
+  const DeviceBuffer output =
+      AllocateDevice(kBankBlocks * kBankThreads * sizeof(float));
+  const float compact_ms = TimeBankReads(output.get(), 32, timer);
+  const auto compact = ReadBankOutput(output.get());
+  const float padded_ms = TimeBankReads(output.get(), 33, timer);
+  if (compact != ReadBankOutput(output.get())) {
     throw std::runtime_error("Bank experiment returned different sums");
   }
   std::cout << "bank stride=32 ms=" << compact_ms << '\n'
