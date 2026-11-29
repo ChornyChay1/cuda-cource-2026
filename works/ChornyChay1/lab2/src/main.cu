@@ -28,12 +28,10 @@ struct FreeDevice {
   void operator()(float* pointer) const { cudaFree(pointer); }
 };
 
-using DeviceBuffer = std::unique_ptr<float, FreeDevice>;
-
 struct DeviceMatrices {
-  DeviceBuffer a;
-  DeviceBuffer b;
-  DeviceBuffer c;
+  std::unique_ptr<float, FreeDevice> a;
+  std::unique_ptr<float, FreeDevice> b;
+  std::unique_ptr<float, FreeDevice> c;
 
   void Upload(Shape shape, const float* host_a, const float* host_b);
 };
@@ -115,10 +113,10 @@ cudaFuncAttributes MatmulAttributes(bool tiled) {
   return attributes;
 }
 
-DeviceBuffer AllocateDevice(std::size_t bytes) {
+std::unique_ptr<float, FreeDevice> AllocateDevice(std::size_t bytes) {
   float* pointer = nullptr;
   CheckCuda(cudaMalloc(&pointer, bytes));
-  return DeviceBuffer(pointer);
+  return std::unique_ptr<float, FreeDevice>(pointer);
 }
 
 void DeviceMatrices::Upload(Shape shape, const float* host_a,
@@ -140,7 +138,8 @@ void DeviceMatrices::Upload(Shape shape, const float* host_a,
 
 class InputError : public std::runtime_error {
  public:
-  using std::runtime_error::runtime_error;
+  explicit InputError(const std::string& message)
+      : std::runtime_error(message) {}
 };
 
 struct Options {
@@ -495,7 +494,7 @@ std::vector<float> ReadBankOutput(const float* output) {
 }
 
 void BenchmarkBanks(Stopwatch& timer) {
-  const DeviceBuffer output =
+  const std::unique_ptr<float, FreeDevice> output =
       AllocateDevice(kBankBlocks * kBankThreads * sizeof(float));
   const float compact_ms = TimeBankReads(output.get(), 32, timer);
   const auto compact = ReadBankOutput(output.get());
