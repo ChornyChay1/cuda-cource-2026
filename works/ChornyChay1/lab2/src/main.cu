@@ -166,19 +166,6 @@ void PrintHelp() {
          "Defaults: --mode tiled --tile 16.\n";
 }
 
-int ParseTile(const std::string& value) {
-  if (value == "8") {
-    return 8;
-  }
-  if (value == "16") {
-    return 16;
-  }
-  if (value == "32") {
-    return 32;
-  }
-  throw InputError("--tile must be 8, 16, or 32");
-}
-
 void SetOption(Options& options, const std::string& flag,
                const std::string& value) {
   if (flag == "--input") {
@@ -191,7 +178,10 @@ void SetOption(Options& options, const std::string& flag,
     }
     options.tiled = value == "tiled";
   } else if (flag == "--tile") {
-    options.tile = ParseTile(value);
+    if (value != "8" && value != "16" && value != "32") {
+      throw InputError("--tile must be 8, 16, or 32");
+    }
+    options.tile = std::stoi(value);
   } else {
     throw InputError("Unknown option: " + flag);
   }
@@ -301,21 +291,22 @@ void WriteOutput(const std::string& path, Shape shape,
 }
 
 void RunSubmission(const Options& options) {
-  const Matrices input = ReadInput(options.input);
-  const Shape shape = input.shape;
-  DeviceMatrices gpu;
-  gpu.Upload(shape, input.a.data(), input.b.data());
-  LaunchMatmul(gpu.a.get(), gpu.b.get(), gpu.c.get(), shape, options.tiled,
-               options.tile);
-  std::vector<float> result(ElementCount(shape.m, shape.n));
-  CheckCuda(cudaMemcpy(result.data(), gpu.c.get(),
-                       result.size() * sizeof(float), cudaMemcpyDeviceToHost));
-  for (const float value : result) {
+  const Matrices input_host = ReadInput(options.input);
+  const Shape shape = input_host.shape;
+  DeviceMatrices matrices_device;
+  matrices_device.Upload(shape, input_host.a.data(), input_host.b.data());
+  LaunchMatmul(matrices_device.a.get(), matrices_device.b.get(),
+               matrices_device.c.get(), shape, options.tiled, options.tile);
+  std::vector<float> result_host(ElementCount(shape.m, shape.n));
+  CheckCuda(cudaMemcpy(result_host.data(), matrices_device.c.get(),
+                       result_host.size() * sizeof(float),
+                       cudaMemcpyDeviceToHost));
+  for (const float value : result_host) {
     if (!std::isfinite(value)) {
       throw std::runtime_error("The result is outside the finite FP32 range");
     }
   }
-  WriteOutput(options.output, shape, result);
+  WriteOutput(options.output, shape, result_host);
 }
 
 // Benchmarks
@@ -325,6 +316,8 @@ constexpr int kRepeats = 30;
 constexpr int kBankBlocks = 256;
 constexpr int kBankThreads = 256;
 constexpr int kBankReads = 256;
+
+enum class BenchmarkMode { kNaive, kTiled, kCublas };
 
 void CheckBlas(cublasStatus_t status) {
   if (status != CUBLAS_STATUS_SUCCESS) {
@@ -370,7 +363,7 @@ struct Blas {
     }
   }
 
-  void Multiply(const DeviceMatrices& gpu, Shape shape) {
+  void Multiply(const DeviceMatrices& gpu, Shape shape) const {
     const float alpha = 1.0f;
     const float beta = 0.0f;
     // The row-major buffers look transposed to cuBLAS. Compute C^T = B^T A^T.
@@ -387,36 +380,41 @@ float Median(std::vector<float>& samples) {
   return (samples[kRepeats / 2 - 1] + samples[kRepeats / 2]) / 2;
 }
 
-void RunMatmul(const DeviceMatrices& gpu, Shape shape, int tile, bool tiled,
-               Blas* blas) {
-  if (blas != nullptr) {
-    blas->Multiply(gpu, shape);
+void RunMatmul(const DeviceMatrices& gpu, Shape shape, int tile,
+               BenchmarkMode mode, const Blas& blas) {
+  if (mode == BenchmarkMode::kCublas) {
+    blas.Multiply(gpu, shape);
   } else {
-    LaunchMatmul(gpu.a.get(), gpu.b.get(), gpu.c.get(), shape, tiled, tile);
+    LaunchMatmul(gpu.a.get(), gpu.b.get(), gpu.c.get(), shape,
+                 mode == BenchmarkMode::kTiled, tile);
   }
 }
 
-float TimeMatmul(const DeviceMatrices& gpu, Shape shape, int tile, bool tiled,
-                 Blas* blas, Stopwatch& timer) {
+float TimeMatmul(const DeviceMatrices& gpu, Shape shape, int tile,
+                 BenchmarkMode mode, const Blas& blas, Stopwatch& timer) {
   for (int i = 0; i < kWarmups; ++i) {
-    RunMatmul(gpu, shape, tile, tiled, blas);
+    RunMatmul(gpu, shape, tile, mode, blas);
   }
   std::vector<float> samples;
   for (int i = 0; i < kRepeats; ++i) {
     timer.Begin();
-    RunMatmul(gpu, shape, tile, tiled, blas);
+    RunMatmul(gpu, shape, tile, mode, blas);
     samples.push_back(timer.End());
   }
   return Median(samples);
 }
 
-void PrintMatmul(Shape shape, const char* mode, int tile, float ms) {
+void PrintMatmul(Shape shape, BenchmarkMode mode, int tile, float ms) {
   const double operations = 2.0 * shape.m * shape.k * shape.n;
-  std::cout << mode << " M=" << shape.m << " K=" << shape.k << " N=" << shape.n
+  const bool tiled = mode == BenchmarkMode::kTiled;
+  const char* name = tiled ? "tiled" : "naive";
+  if (mode == BenchmarkMode::kCublas) {
+    name = "cuBLAS";
+  }
+  std::cout << name << " M=" << shape.m << " K=" << shape.k << " N=" << shape.n
             << " tile=" << tile << " ms=" << ms
             << " GFLOP/s=" << operations / (ms * 1e6);
-  if (tile > 0) {
-    const bool tiled = std::string(mode) == "tiled";
+  if (mode != BenchmarkMode::kCublas) {
     const auto attributes = MatmulAttributes(tiled);
     const auto dynamic_bytes = tiled ? 2 * tile * tile * sizeof(float) : 0;
     std::cout << " registers/thread=" << attributes.numRegs
@@ -426,7 +424,7 @@ void PrintMatmul(Shape shape, const char* mode, int tile, float ms) {
   std::cout << '\n';
 }
 
-void BenchmarkShape(Shape shape, Blas& blas, Stopwatch& timer) {
+void BenchmarkShape(Shape shape, const Blas& blas, Stopwatch& timer) {
   std::mt19937 rng(42);
   std::uniform_real_distribution<float> random(-1.0f, 1.0f);
   std::vector<float> a(shape.m * shape.k);
@@ -440,13 +438,15 @@ void BenchmarkShape(Shape shape, Blas& blas, Stopwatch& timer) {
   DeviceMatrices gpu;
   gpu.Upload(shape, a.data(), b.data());
   for (const int tile : {8, 16, 32}) {
-    PrintMatmul(shape, "naive", tile,
-                TimeMatmul(gpu, shape, tile, false, nullptr, timer));
-    PrintMatmul(shape, "tiled", tile,
-                TimeMatmul(gpu, shape, tile, true, nullptr, timer));
+    for (const BenchmarkMode mode :
+         {BenchmarkMode::kNaive, BenchmarkMode::kTiled}) {
+      const float ms = TimeMatmul(gpu, shape, tile, mode, blas, timer);
+      PrintMatmul(shape, mode, tile, ms);
+    }
   }
-  PrintMatmul(shape, "cuBLAS", 0,
-              TimeMatmul(gpu, shape, 0, false, &blas, timer));
+  const float ms =
+      TimeMatmul(gpu, shape, 0, BenchmarkMode::kCublas, blas, timer);
+  PrintMatmul(shape, BenchmarkMode::kCublas, 0, ms);
 }
 
 __global__ void BankReads(float* output, int stride) {
