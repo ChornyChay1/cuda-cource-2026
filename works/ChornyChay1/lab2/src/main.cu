@@ -84,6 +84,51 @@ __global__ void TiledMatmul(const float* a, const float* b, float* c,
   }
 }
 
+constexpr int kFullTile = 32;
+constexpr int kBlockRows = 8;
+constexpr int kRowsPerThread = kFullTile / kBlockRows;
+
+bool UseFullTiles32(Shape shape, int tile) {
+  return tile == kFullTile && shape.m % tile == 0 && shape.n % tile == 0 &&
+         shape.k % tile == 0;
+}
+
+__global__ __launch_bounds__(kFullTile* kBlockRows,
+                             4) void TiledMatmulFull32(const float* a,
+                                                       const float* b, float* c,
+                                                       Shape shape) {
+  __shared__ float tile_a[kFullTile][kFullTile];
+  __shared__ float tile_b[kFullTile][kFullTile];
+  const int x = threadIdx.x;
+  const int y = threadIdx.y;
+  const auto row = static_cast<std::size_t>(blockIdx.y) * kFullTile + y;
+  const auto col = static_cast<std::size_t>(blockIdx.x) * kFullTile + x;
+  float sums[kRowsPerThread] = {};
+
+  for (std::size_t start = 0; start < shape.k; start += kFullTile) {
+#pragma unroll
+    for (int r = 0; r < kRowsPerThread; ++r) {
+      const int offset = r * kBlockRows;
+      tile_a[y + offset][x] = a[(row + offset) * shape.k + start + x];
+      tile_b[y + offset][x] = b[(start + y + offset) * shape.n + col];
+    }
+    __syncthreads();
+    for (int k = 0; k < kFullTile; ++k) {
+      const float b_value = tile_b[k][x];
+#pragma unroll
+      for (int r = 0; r < kRowsPerThread; ++r) {
+        sums[r] = fmaf(tile_a[y + r * kBlockRows][k], b_value, sums[r]);
+      }
+    }
+    __syncthreads();
+  }
+
+#pragma unroll
+  for (int r = 0; r < kRowsPerThread; ++r) {
+    c[(row + r * kBlockRows) * shape.n + col] = sums[r];
+  }
+}
+
 void CheckCuda(cudaError_t status) {
   if (status != cudaSuccess) {
     throw std::runtime_error(cudaGetErrorString(status));
@@ -94,7 +139,9 @@ void LaunchMatmul(const float* a, const float* b, float* c, Shape shape,
                   bool tiled, int tile) {
   const dim3 block(tile, tile);
   const dim3 grid(1 + (shape.n - 1) / tile, 1 + (shape.m - 1) / tile);
-  if (tiled) {
+  if (tiled && UseFullTiles32(shape, tile)) {
+    TiledMatmulFull32<<<grid, dim3(kFullTile, kBlockRows)>>>(a, b, c, shape);
+  } else if (tiled) {
     TiledMatmul<<<grid, block, 2 * tile * tile * sizeof(float)>>>(a, b, c,
                                                                   shape);
   } else {
@@ -103,9 +150,11 @@ void LaunchMatmul(const float* a, const float* b, float* c, Shape shape,
   CheckCuda(cudaGetLastError());
 }
 
-cudaFuncAttributes MatmulAttributes(bool tiled) {
+cudaFuncAttributes MatmulAttributes(bool tiled, bool full_tiles_32) {
   cudaFuncAttributes attributes{};
-  if (tiled) {
+  if (full_tiles_32) {
+    CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmulFull32));
+  } else if (tiled) {
     CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmul));
   } else {
     CheckCuda(cudaFuncGetAttributes(&attributes, NaiveMatmul));
@@ -414,11 +463,14 @@ void PrintMatmul(Shape shape, BenchmarkMode mode, int tile, float ms) {
             << " tile=" << tile << " ms=" << ms
             << " GFLOP/s=" << operations / (ms * 1e6);
   if (mode != BenchmarkMode::kCublas) {
-    const auto attributes = MatmulAttributes(tiled);
-    const auto dynamic_bytes = tiled ? 2 * tile * tile * sizeof(float) : 0;
+    const bool full_tiles_32 = tiled && UseFullTiles32(shape, tile);
+    const auto attributes = MatmulAttributes(tiled, full_tiles_32);
+    const auto dynamic_bytes =
+        tiled && !full_tiles_32 ? 2 * tile * tile * sizeof(float) : 0;
     std::cout << " registers/thread=" << attributes.numRegs
               << " shared_bytes/block="
-              << attributes.sharedSizeBytes + dynamic_bytes;
+              << attributes.sharedSizeBytes + dynamic_bytes << " threads/block="
+              << (full_tiles_32 ? kFullTile * kBlockRows : tile * tile);
   }
   std::cout << '\n';
 }

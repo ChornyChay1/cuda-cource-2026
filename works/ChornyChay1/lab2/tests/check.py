@@ -76,7 +76,7 @@ def main():
             np.array([[7, 8], [9, 10], [11, 12]], dtype=np.float32),
             exact=True,
         )
-        for m, k, n in ((1, 1, 1), (32, 32, 32), (65, 65, 65), (127, 65, 257)):
+        for m, k, n in ((1, 1, 1), (32, 32, 32), (65, 65, 65), (127, 65, 257), (64, 96, 32)):
             a = rng.uniform(-1, 1, (m, k)).astype(np.float32)
             b = rng.uniform(-1, 1, (k, n)).astype(np.float32)
             check_case(executable, folder, f"{m}x{k}x{n}", a, b)
