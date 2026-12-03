@@ -54,28 +54,26 @@ __global__ void NaiveMatmul(const float* a, const float* b, float* c,
   }
 }
 
+template <int Tile>
 __global__ void TiledMatmul(const float* a, const float* b, float* c,
                             Shape shape) {
-  extern __shared__ float shared[];
-  const int tile = blockDim.x;
-  float* tile_a = shared;
-  float* tile_b = shared + tile * tile;
+  __shared__ float tile_a[Tile][Tile];
+  __shared__ float tile_b[Tile][Tile];
   const int x = threadIdx.x;
   const int y = threadIdx.y;
-  const auto row = static_cast<std::size_t>(blockIdx.y) * tile + y;
-  const auto col = static_cast<std::size_t>(blockIdx.x) * tile + x;
-  const int local = y * tile + x;
+  const auto row = static_cast<std::size_t>(blockIdx.y) * Tile + y;
+  const auto col = static_cast<std::size_t>(blockIdx.x) * Tile + x;
   float sum = 0.0f;
-  for (std::size_t start = 0; start < shape.k; start += tile) {
+  for (std::size_t start = 0; start < shape.k; start += Tile) {
     const auto a_col = start + x;
     const auto b_row = start + y;
-    tile_a[local] =
+    tile_a[y][x] =
         (row < shape.m && a_col < shape.k) ? a[row * shape.k + a_col] : 0.0f;
-    tile_b[local] =
+    tile_b[y][x] =
         (b_row < shape.k && col < shape.n) ? b[b_row * shape.n + col] : 0.0f;
     __syncthreads();
-    for (int k = 0; k < tile; ++k) {
-      sum = fmaf(tile_a[y * tile + k], tile_b[k * tile + x], sum);
+    for (int k = 0; k < Tile; ++k) {
+      sum = fmaf(tile_a[y][k], tile_b[k][x], sum);
     }
     __syncthreads();
   }
@@ -94,21 +92,28 @@ void LaunchMatmul(const float* a, const float* b, float* c, Shape shape,
                   bool tiled, int tile) {
   const dim3 block(tile, tile);
   const dim3 grid(1 + (shape.n - 1) / tile, 1 + (shape.m - 1) / tile);
-  if (tiled) {
-    TiledMatmul<<<grid, block, 2 * tile * tile * sizeof(float)>>>(a, b, c,
-                                                                  shape);
-  } else {
+  if (!tiled) {
     NaiveMatmul<<<grid, block>>>(a, b, c, shape);
+  } else if (tile == 8) {
+    TiledMatmul<8><<<grid, block>>>(a, b, c, shape);
+  } else if (tile == 16) {
+    TiledMatmul<16><<<grid, block>>>(a, b, c, shape);
+  } else {
+    TiledMatmul<32><<<grid, block>>>(a, b, c, shape);
   }
   CheckCuda(cudaGetLastError());
 }
 
-cudaFuncAttributes MatmulAttributes(bool tiled) {
+cudaFuncAttributes MatmulAttributes(bool tiled, int tile) {
   cudaFuncAttributes attributes{};
-  if (tiled) {
-    CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmul));
-  } else {
+  if (!tiled) {
     CheckCuda(cudaFuncGetAttributes(&attributes, NaiveMatmul));
+  } else if (tile == 8) {
+    CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmul<8>));
+  } else if (tile == 16) {
+    CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmul<16>));
+  } else {
+    CheckCuda(cudaFuncGetAttributes(&attributes, TiledMatmul<32>));
   }
   return attributes;
 }
@@ -414,11 +419,9 @@ void PrintMatmul(Shape shape, BenchmarkMode mode, int tile, float ms) {
             << " tile=" << tile << " ms=" << ms
             << " GFLOP/s=" << operations / (ms * 1e6);
   if (mode != BenchmarkMode::kCublas) {
-    const auto attributes = MatmulAttributes(tiled);
-    const auto dynamic_bytes = tiled ? 2 * tile * tile * sizeof(float) : 0;
+    const auto attributes = MatmulAttributes(tiled, tile);
     std::cout << " registers/thread=" << attributes.numRegs
-              << " shared_bytes/block="
-              << attributes.sharedSizeBytes + dynamic_bytes;
+              << " shared_bytes/block=" << attributes.sharedSizeBytes;
   }
   std::cout << '\n';
 }
@@ -526,9 +529,9 @@ void RunBenchmark() {
 
   Stopwatch timer;
   timer.Create();
-  for (const Shape shape : {Shape{127, 65, 257}, Shape{512, 512, 511},
-                            Shape{512, 512, 512}, Shape{512, 512, 513},
-                            Shape{1024, 1024, 1024}}) {
+  for (const Shape shape :
+       {Shape{127, 65, 257}, Shape{512, 512, 511}, Shape{512, 512, 512},
+        Shape{512, 512, 513}, Shape{1024, 1024, 1024}}) {
     BenchmarkShape(shape, blas, timer);
   }
   BenchmarkBanks(timer);
