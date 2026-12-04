@@ -62,7 +62,8 @@ __global__ void TiledMatmul(const float* a, const float* b, float* c,
   const int x = threadIdx.x;
   const int y = threadIdx.y;
   const auto row = static_cast<std::size_t>(blockIdx.y) * Tile + y;
-  const auto col = static_cast<std::size_t>(blockIdx.x) * Tile + x;
+  const std::size_t block_x = blockIdx.x;
+  const auto col = block_x * Tile + x;
   float sum = 0.0f;
   for (std::size_t start = 0; start < shape.k; start += Tile) {
     const auto a_col = start + x;
