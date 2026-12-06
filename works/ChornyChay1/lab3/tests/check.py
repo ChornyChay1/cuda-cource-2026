@@ -34,11 +34,7 @@ def check_image(executable, folder, name, pixels):
         for mode in ("global", "shared")
         for block in ("8x8", "16x16", "32x4", "32x8", "32x16")
     ]
-    variants += [
-        (mode, rows, "32x8")
-        for mode in ("global", "shared")
-        for rows in (4, 8)
-    ]
+    variants += [(mode, rows, "32x8") for mode in ("global", "shared") for rows in (4, 8)]
     for mode, rows, block in variants:
         command = [str(executable), "--input", str(source), "--output", str(target)]
         if mode != "default":
