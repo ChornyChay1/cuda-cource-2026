@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
-#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -34,8 +33,8 @@ __device__ std::uint8_t GradientMagnitude(int gx, int gy) {
 }
 
 __device__ std::uint8_t Sobel(const std::uint8_t* center, int stride) {
-  const auto* top = center - stride;
-  const auto* bottom = center + stride;
+  const std::uint8_t* top = center - stride;
+  const std::uint8_t* bottom = center + stride;
   const int gx = (top[1] - top[-1]) + 2 * (center[1] - center[-1]) +
                  (bottom[1] - bottom[-1]);
   const int gy =
@@ -233,27 +232,29 @@ void LaunchSobel(const std::uint8_t* input, std::uint8_t* output, int width,
   CheckCuda(cudaGetLastError());
 }
 
-struct FreeDevice {
-  void operator()(std::uint8_t* pointer) const { cudaFree(pointer); }
+struct DeviceImages {
+  std::uint8_t* input = nullptr;
+  std::uint8_t* output = nullptr;
+
+  ~DeviceImages() {
+    cudaFree(input);
+    cudaFree(output);
+  }
 };
 
-std::unique_ptr<std::uint8_t, FreeDevice> AllocateDevice(std::size_t bytes) {
-  std::uint8_t* pointer = nullptr;
-  CheckCuda(cudaMalloc(&pointer, bytes));
-  return std::unique_ptr<std::uint8_t, FreeDevice>(pointer);
+void UploadImage(const Image& image, DeviceImages& gpu) {
+  const std::size_t bytes = image.pixels.size();
+  CheckCuda(cudaMalloc(&gpu.input, bytes));
+  CheckCuda(cudaMalloc(&gpu.output, bytes));
+  CheckCuda(cudaMemcpy(gpu.input, image.pixels.data(), bytes,
+                       cudaMemcpyHostToDevice));
 }
 
-struct DeviceImages {
-  explicit DeviceImages(const Image& image)
-      : input(AllocateDevice(image.pixels.size())),
-        output(AllocateDevice(image.pixels.size())) {
-    CheckCuda(cudaMemcpy(input.get(), image.pixels.data(), image.pixels.size(),
-                         cudaMemcpyHostToDevice));
-  }
-
-  std::unique_ptr<std::uint8_t, FreeDevice> input;
-  std::unique_ptr<std::uint8_t, FreeDevice> output;
-};
+void LaunchImage(const Image& image, const DeviceImages& gpu, Mode mode,
+                 dim3 block, int rows) {
+  LaunchSobel(gpu.input, gpu.output, image.width, image.height, mode, block,
+              rows);
+}
 
 // Submission input and output
 
@@ -366,11 +367,11 @@ Options ParseOptions(int argc, char** argv) {
 
 void RunSubmission(const Options& options) {
   Image image = ReadGrayPng(options.input);
-  const DeviceImages gpu(image);
-  LaunchSobel(gpu.input.get(), gpu.output.get(), image.width, image.height,
-              options.mode, options.block, options.rows);
-  CheckCuda(cudaMemcpy(image.pixels.data(), gpu.output.get(),
-                       image.pixels.size(), cudaMemcpyDeviceToHost));
+  DeviceImages gpu;
+  UploadImage(image, gpu);
+  LaunchImage(image, gpu, options.mode, options.block, options.rows);
+  CheckCuda(cudaMemcpy(image.pixels.data(), gpu.output, image.pixels.size(),
+                       cudaMemcpyDeviceToHost));
   WriteGrayPng(options.output, image);
 }
 
@@ -380,35 +381,37 @@ constexpr int warmups = 3;
 constexpr int sample_count = 15;
 constexpr int launches_per_sample = 10;
 
-struct Event {
-  Event() { CheckCuda(cudaEventCreate(&handle)); }
-  ~Event() { cudaEventDestroy(handle); }
-  Event(const Event&) = delete;
-  Event& operator=(const Event&) = delete;
+struct Events {
+  cudaEvent_t start = nullptr;
+  cudaEvent_t stop = nullptr;
 
-  cudaEvent_t handle = nullptr;
+  ~Events() {
+    if (start != nullptr) {
+      cudaEventDestroy(start);
+    }
+    if (stop != nullptr) {
+      cudaEventDestroy(stop);
+    }
+  }
 };
 
 float TimeSobel(const Image& image, const DeviceImages& gpu, Mode mode,
                 dim3 block, int rows) {
-  const auto launch = [&] {
-    LaunchSobel(gpu.input.get(), gpu.output.get(), image.width, image.height,
-                mode, block, rows);
-  };
-  const Event start;
-  const Event stop;
+  Events events;
+  CheckCuda(cudaEventCreate(&events.start));
+  CheckCuda(cudaEventCreate(&events.stop));
   for (int i = 0; i < warmups; ++i) {
-    launch();
+    LaunchImage(image, gpu, mode, block, rows);
   }
   std::vector<float> samples(sample_count);
   for (float& elapsed : samples) {
-    CheckCuda(cudaEventRecord(start.handle));
+    CheckCuda(cudaEventRecord(events.start));
     for (int i = 0; i < launches_per_sample; ++i) {
-      launch();
+      LaunchImage(image, gpu, mode, block, rows);
     }
-    CheckCuda(cudaEventRecord(stop.handle));
-    CheckCuda(cudaEventSynchronize(stop.handle));
-    CheckCuda(cudaEventElapsedTime(&elapsed, start.handle, stop.handle));
+    CheckCuda(cudaEventRecord(events.stop));
+    CheckCuda(cudaEventSynchronize(events.stop));
+    CheckCuda(cudaEventElapsedTime(&elapsed, events.start, events.stop));
   }
   std::sort(samples.begin(), samples.end());
   return samples[sample_count / 2] / launches_per_sample;
@@ -423,7 +426,7 @@ Image SyntheticImage(int width, int height) {
   const std::size_t count = row_size * height;
   Image image{width, height, std::vector<std::uint8_t>(count)};
   std::mt19937 rng(42);
-  for (auto& pixel : image.pixels) {
+  for (std::uint8_t& pixel : image.pixels) {
     pixel = rng() % 256;
   }
   return image;
@@ -440,7 +443,8 @@ void PrintTiming(const Image& image, const DeviceImages& gpu, Mode mode,
 
 void BenchmarkImage(int width, int height) {
   const Image image = SyntheticImage(width, height);
-  const DeviceImages gpu(image);
+  DeviceImages gpu;
+  UploadImage(image, gpu);
   const dim3 window_block(window_block_width, window_block_height);
   for (const dim3 block :
        {dim3(8, 8), dim3(16, 16), dim3(32, 4), window_block, dim3(32, 16)}) {
@@ -473,9 +477,9 @@ void RunBenchmark() {
 void RunProfile(Mode mode, int rows, dim3 block) {
   CheckConfiguration(rows, block);
   const Image image = SyntheticImage(3840, 2160);
-  const DeviceImages gpu(image);
-  LaunchSobel(gpu.input.get(), gpu.output.get(), image.width, image.height,
-              mode, block, rows);
+  DeviceImages gpu;
+  UploadImage(image, gpu);
+  LaunchImage(image, gpu, mode, block, rows);
   CheckCuda(cudaDeviceSynchronize());
 }
 
