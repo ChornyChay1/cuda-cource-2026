@@ -28,7 +28,7 @@ def check_image(executable, folder, name, pixels):
     if name == "course-example":
         np.testing.assert_array_equal(expected, [[0, 0, 0], [0, 40, 0], [0, 0, 0]])
 
-    variants = [("default", None, None)]
+    variants = [("default", None, None), ("shared", None, None)]
     variants += [
         (mode, 1, block)
         for mode in ("global", "shared")
@@ -38,9 +38,6 @@ def check_image(executable, folder, name, pixels):
         (mode, rows, "32x8")
         for mode in ("global", "shared")
         for rows in (4, 8)
-    ]
-    variants += [
-        ("shared-vector", 1, block) for block in ("32x4", "32x8", "32x16")
     ]
     for mode, rows, block in variants:
         command = [str(executable), "--input", str(source), "--output", str(target)]
@@ -85,8 +82,8 @@ def check_invalid(executable, folder):
         ["--input", str(wide), *target],
         ["--mode", "invalid", "--input", str(malformed), *target],
         ["--rows", "2", "--input", str(malformed), *target],
-        ["--profile", "shared-vector", "4"],
-        ["--profile", "shared-vector", "1", "16x16"],
+        ["--profile", "shared", "8", "32x4"],
+        ["--profile", "shared-vector", "1"],
         ["--profile", "global", "4", "32x4"],
         ["--profile", "global", "1", "7x7"],
     ]
@@ -128,10 +125,10 @@ def main():
                 "full-tile": rng.integers(0, 256, (64, 32), dtype=np.uint8),
                 "above-tile": rng.integers(0, 256, (65, 33), dtype=np.uint8),
                 "interior-tiles": rng.integers(0, 256, (145, 100), dtype=np.uint8),
-                "vector-tail-1": rng.integers(0, 256, (17, 129), dtype=np.uint8),
-                "vector-tail-2": rng.integers(0, 256, (17, 130), dtype=np.uint8),
-                "vector-tail-3": rng.integers(0, 256, (17, 131), dtype=np.uint8),
-                "vector-aligned": rng.integers(0, 256, (33, 260), dtype=np.uint8),
+                "partial-width-1": rng.integers(0, 256, (17, 129), dtype=np.uint8),
+                "partial-width-2": rng.integers(0, 256, (17, 130), dtype=np.uint8),
+                "partial-width-3": rng.integers(0, 256, (17, 131), dtype=np.uint8),
+                "wide-image": rng.integers(0, 256, (33, 260), dtype=np.uint8),
                 "photo-rgb": np.asarray(photo),
             }
         for name, pixels in cases.items():
