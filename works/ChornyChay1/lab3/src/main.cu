@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,8 @@ enum class Mode { kGlobal, kShared };
 constexpr int kWindowBlockWidth = 32;
 constexpr int kWindowBlockHeight = 8;
 constexpr int kSharedRows = 8;
+
+// Sobel kernels
 
 __device__ bool IsBorder(int x, int y, int width, int height) {
   return x == 0 || y == 0 || x == width - 1 || y == height - 1;
@@ -187,6 +191,8 @@ __global__ void SobelSharedWindow(const std::uint8_t* input,
   RunSobelColumn<Rows>(tile + center, kTileWidth, output, width, height, x, y);
 }
 
+// Kernel launch and GPU buffers
+
 void CheckCuda(cudaError_t status) {
   if (status != cudaSuccess) {
     throw std::runtime_error(cudaGetErrorString(status));
@@ -246,6 +252,8 @@ struct DeviceImages {
   std::unique_ptr<std::uint8_t, FreeDevice> output;
 };
 
+// Submission input and output
+
 struct Options {
   std::string input;
   std::string output;
@@ -259,6 +267,8 @@ void PrintHelp() {
                "[--rows N] [--block WxH]\n"
                "       submission --benchmark\n"
                "       submission --profile MODE N [WxH]\n"
+               "Input: 8-bit grayscale or RGB PNG without transparency.\n"
+               "Output: 8-bit grayscale PNG without transparency.\n"
                "Modes: global (default), shared.\n"
                "Rows per thread: 1, 4 or 8; rows > 1 need 32x8.\n"
                "Defaults: global 1, shared 8 (with block 32x8).\n"
@@ -302,41 +312,50 @@ int ParseRows(const std::string& value) {
 }
 
 void CheckConfiguration(int rows, dim3 block) {
-  if (rows > 1 && (block.x != 32 || block.y != 8)) {
+  if (rows > 1 &&
+      (block.x != kWindowBlockWidth || block.y != kWindowBlockHeight)) {
     throw InputError("Vertical windows need block 32x8");
+  }
+}
+
+void SetOption(Options& options, const std::string& flag,
+               const std::string& value) {
+  if (flag == "--input") {
+    options.input = value;
+  } else if (flag == "--output") {
+    options.output = value;
+  } else if (flag == "--mode") {
+    options.mode = ParseMode(value);
+  } else if (flag == "--rows") {
+    options.rows = ParseRows(value);
+  } else if (flag == "--block") {
+    options.block = ParseBlock(value);
+  } else {
+    throw InputError("Unknown option: " + flag);
   }
 }
 
 Options ParseOptions(int argc, char** argv) {
   Options options;
-  for (int i = 1; i < argc; ++i) {
+  for (int i = 1; i < argc; i += 2) {
     const std::string flag = argv[i];
-    if (++i >= argc || std::string(argv[i]).empty() ||
-        std::string(argv[i]).compare(0, 2, "--") == 0) {
+    if (i + 1 == argc) {
       throw InputError("Missing value for " + flag);
     }
-    if (flag == "--input") {
-      options.input = argv[i];
-    } else if (flag == "--output") {
-      options.output = argv[i];
-    } else if (flag == "--mode") {
-      options.mode = ParseMode(argv[i]);
-    } else if (flag == "--rows") {
-      options.rows = ParseRows(argv[i]);
-    } else if (flag == "--block") {
-      options.block = ParseBlock(argv[i]);
-    } else {
-      throw InputError("Unknown option: " + flag);
+    const std::string value = argv[i + 1];
+    if (value.empty() || value.compare(0, 2, "--") == 0) {
+      throw InputError("Missing value for " + flag);
     }
+    SetOption(options, flag, value);
   }
   if (options.input.empty() || options.output.empty()) {
     throw InputError("--input and --output are required");
   }
   if (options.rows == 0) {
-    options.rows = options.mode == Mode::kShared && options.block.x == 32 &&
-                           options.block.y == 8
-                       ? kSharedRows
-                       : 1;
+    const bool optimized = options.mode == Mode::kShared &&
+                           options.block.x == kWindowBlockWidth &&
+                           options.block.y == kWindowBlockHeight;
+    options.rows = optimized ? kSharedRows : 1;
   }
   CheckConfiguration(options.rows, options.block);
   return options;
@@ -351,6 +370,8 @@ void RunSubmission(const Options& options) {
                        image.pixels.size(), cudaMemcpyDeviceToHost));
   WriteGrayPng(options.output, image);
 }
+
+// Benchmark and profiling
 
 constexpr int kWarmups = 3;
 constexpr int kSamples = 15;
@@ -466,7 +487,9 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--benchmark") {
       RunBenchmark();
     } else if ((argc == 4 || argc == 5) && std::string(argv[1]) == "--profile") {
-      const dim3 block = argc == 5 ? ParseBlock(argv[4]) : dim3(32, 8);
+      const dim3 block = argc == 5
+                             ? ParseBlock(argv[4])
+                             : dim3(kWindowBlockWidth, kWindowBlockHeight);
       RunProfile(ParseMode(argv[2]), ParseRows(argv[3]), block);
     } else {
       RunSubmission(ParseOptions(argc, argv));
