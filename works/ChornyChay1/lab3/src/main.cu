@@ -89,7 +89,8 @@ __global__ void SobelShared(const std::uint8_t* input, std::uint8_t* output,
   if (x < width && y < height) {
     const int stride = blockDim.x + 2;
     const int center = (threadIdx.y + 1) * stride + threadIdx.x + 1;
-    const std::size_t index = static_cast<std::size_t>(y) * width + x;
+    const std::size_t row = y;
+    const std::size_t index = row * width + x;
     output[index] =
         IsBorder(x, y, width, height) ? 0 : Sobel(tile + center, stride);
   }
@@ -119,14 +120,14 @@ __device__ void WriteSobelColumn(const std::uint8_t* input, int input_stride,
     if (!Interior && y >= height) {
       break;
     }
+    const std::size_t row = i;
     const SobelRow bottom =
         Interior || y + 1 < height
-            ? ReadSobelRow(input +
-                           static_cast<std::size_t>(i + 1) * input_stride)
+            ? ReadSobelRow(input + (row + 1) * input_stride)
             : SobelRow{};
     const int gx = top.difference + 2 * middle.difference + bottom.difference;
     const int gy = bottom.weighted_sum - top.weighted_sum;
-    output[static_cast<std::size_t>(i) * width] =
+    output[row * width] =
         !Interior && (y == 0 || y == height - 1) ? 0
                                                  : GradientMagnitude(gx, gy);
     top = middle;
@@ -141,10 +142,11 @@ __device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
   if (x >= width || first_y >= height) {
     return;
   }
-  output += static_cast<std::size_t>(first_y) * width + x;
+  const std::size_t stride = width;
+  output += first_y * stride + x;
   if (x == 0 || x == width - 1) {
     for (int i = 0; i < Rows && first_y + i < height; ++i) {
-      output[static_cast<std::size_t>(i) * width] = 0;
+      output[i * stride] = 0;
     }
   } else if (first_y > 0 && first_y + Rows < height) {
     WriteSobelColumn<Rows, true>(input, input_stride, output, width, height,
@@ -161,7 +163,8 @@ __global__ void SobelGlobalWindow(const std::uint8_t* input,
   const int x = blockIdx.x * window_block_width + threadIdx.x;
   const int y = (blockIdx.y * window_block_height + threadIdx.y) * Rows;
   if (x < width && y < height) {
-    const std::size_t index = static_cast<std::size_t>(y) * width + x;
+    const std::size_t row = y;
+    const std::size_t index = row * width + x;
     RunSobelColumn<Rows>(input + index, width, output, width, height, x, y);
   }
 }
