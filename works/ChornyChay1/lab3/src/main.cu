@@ -486,7 +486,8 @@ int main(int argc, char** argv) {
   try {
     if (argc == 2 && std::string(argv[1]) == "--benchmark") {
       RunBenchmark();
-    } else if ((argc == 4 || argc == 5) && std::string(argv[1]) == "--profile") {
+    } else if ((argc == 4 || argc == 5) &&
+               std::string(argv[1]) == "--profile") {
       const dim3 block = argc == 5
                              ? ParseBlock(argv[4])
                              : dim3(window_block_width, window_block_height);
