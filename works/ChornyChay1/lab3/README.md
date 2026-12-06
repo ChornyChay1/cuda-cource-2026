@@ -252,10 +252,14 @@ shared ×8 тоже быстрее global ×8 на 4K/8K, но преимуще�
 
 ## Воспроизводимость
 
+### Данные
+
 `data/input.png` — уменьшенный снимок NASA (160×160)
 [из scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut).
 `data/edges-reference.png` — результат CPU-эталона.
 Синтетические изображения генерируются с seed 42.
+
+### Полный запуск
 
 ```bash
 python3 -m pip install numpy pillow scipy
