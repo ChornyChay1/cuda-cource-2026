@@ -18,9 +18,9 @@ namespace {
 
 enum class Mode { kGlobal, kShared };
 
-constexpr int kWindowBlockWidth = 32;
-constexpr int kWindowBlockHeight = 8;
-constexpr int kSharedRows = 8;
+constexpr int window_block_width = 32;
+constexpr int window_block_height = 8;
+constexpr int shared_rows = 8;
 
 // Sobel kernels
 
@@ -76,8 +76,8 @@ __device__ void LoadLinear(const std::uint8_t* input, int width, int height,
   }
 }
 
-__global__ void SobelShared(const std::uint8_t* input,
-                            std::uint8_t* output, int width, int height) {
+__global__ void SobelShared(const std::uint8_t* input, std::uint8_t* output,
+                            int width, int height) {
   extern __shared__ std::uint8_t tile[];
   const int origin_x = blockIdx.x * blockDim.x;
   const int origin_y = blockIdx.y * blockDim.y;
@@ -158,8 +158,8 @@ __device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
 template <int Rows>
 __global__ void SobelGlobalWindow(const std::uint8_t* input,
                                   std::uint8_t* output, int width, int height) {
-  const int x = blockIdx.x * kWindowBlockWidth + threadIdx.x;
-  const int y = (blockIdx.y * kWindowBlockHeight + threadIdx.y) * Rows;
+  const int x = blockIdx.x * window_block_width + threadIdx.x;
+  const int y = (blockIdx.y * window_block_height + threadIdx.y) * Rows;
   if (x < width && y < height) {
     const std::size_t index = static_cast<std::size_t>(y) * width + x;
     RunSobelColumn<Rows>(input + index, width, output, width, height, x, y);
@@ -169,26 +169,26 @@ __global__ void SobelGlobalWindow(const std::uint8_t* input,
 template <int Rows>
 __global__ void SobelSharedWindow(const std::uint8_t* input,
                                   std::uint8_t* output, int width, int height) {
-  constexpr int kTileWidth = kWindowBlockWidth + 2;
-  constexpr int kTileHeight = kWindowBlockHeight * Rows + 2;
-  constexpr int kThreads = kWindowBlockWidth * kWindowBlockHeight;
-  __shared__ std::uint8_t tile[kTileHeight * kTileWidth];
+  constexpr int tile_width = window_block_width + 2;
+  constexpr int tile_height = window_block_height * Rows + 2;
+  constexpr int threads = window_block_width * window_block_height;
+  __shared__ std::uint8_t tile[tile_height * tile_width];
 
-  const int origin_x = blockIdx.x * kWindowBlockWidth;
-  const int origin_y = blockIdx.y * kWindowBlockHeight * Rows;
+  const int origin_x = blockIdx.x * window_block_width;
+  const int origin_y = blockIdx.y * window_block_height * Rows;
   const int tx = threadIdx.x;
   const int ty = threadIdx.y;
-  const int thread = ty * kWindowBlockWidth + tx;
-  for (int i = thread; i < kTileHeight * kTileWidth; i += kThreads) {
-    tile[i] = ReadPixel(input, width, height, origin_x + i % kTileWidth - 1,
-                        origin_y + i / kTileWidth - 1);
+  const int thread = ty * window_block_width + tx;
+  for (int i = thread; i < tile_height * tile_width; i += threads) {
+    tile[i] = ReadPixel(input, width, height, origin_x + i % tile_width - 1,
+                        origin_y + i / tile_width - 1);
   }
   __syncthreads();
 
   const int x = origin_x + tx;
   const int y = origin_y + ty * Rows;
-  const int center = (ty * Rows + 1) * kTileWidth + tx + 1;
-  RunSobelColumn<Rows>(tile + center, kTileWidth, output, width, height, x, y);
+  const int center = (ty * Rows + 1) * tile_width + tx + 1;
+  RunSobelColumn<Rows>(tile + center, tile_width, output, width, height, x, y);
 }
 
 // Kernel launch and GPU buffers
@@ -202,9 +202,9 @@ void CheckCuda(cudaError_t status) {
 template <int Rows>
 void LaunchWindow(const std::uint8_t* input, std::uint8_t* output, int width,
                   int height, Mode mode) {
-  const dim3 block(kWindowBlockWidth, kWindowBlockHeight);
-  const dim3 grid(1 + (width - 1) / kWindowBlockWidth,
-                  1 + (height - 1) / (kWindowBlockHeight * Rows));
+  const dim3 block(window_block_width, window_block_height);
+  const dim3 grid(1 + (width - 1) / window_block_width,
+                  1 + (height - 1) / (window_block_height * Rows));
   if (mode == Mode::kGlobal) {
     SobelGlobalWindow<Rows><<<grid, block>>>(input, output, width, height);
   } else {
@@ -259,7 +259,7 @@ struct Options {
   std::string output;
   Mode mode = Mode::kGlobal;
   int rows = 0;
-  dim3 block{kWindowBlockWidth, kWindowBlockHeight};
+  dim3 block{window_block_width, window_block_height};
 };
 
 void PrintHelp() {
@@ -313,7 +313,7 @@ int ParseRows(const std::string& value) {
 
 void CheckConfiguration(int rows, dim3 block) {
   if (rows > 1 &&
-      (block.x != kWindowBlockWidth || block.y != kWindowBlockHeight)) {
+      (block.x != window_block_width || block.y != window_block_height)) {
     throw InputError("Vertical windows need block 32x8");
   }
 }
@@ -353,9 +353,9 @@ Options ParseOptions(int argc, char** argv) {
   }
   if (options.rows == 0) {
     const bool optimized = options.mode == Mode::kShared &&
-                           options.block.x == kWindowBlockWidth &&
-                           options.block.y == kWindowBlockHeight;
-    options.rows = optimized ? kSharedRows : 1;
+                           options.block.x == window_block_width &&
+                           options.block.y == window_block_height;
+    options.rows = optimized ? shared_rows : 1;
   }
   CheckConfiguration(options.rows, options.block);
   return options;
@@ -373,9 +373,9 @@ void RunSubmission(const Options& options) {
 
 // Benchmark and profiling
 
-constexpr int kWarmups = 3;
-constexpr int kSamples = 15;
-constexpr int kLaunchesPerSample = 10;
+constexpr int warmups = 3;
+constexpr int sample_count = 15;
+constexpr int launches_per_sample = 10;
 
 struct Event {
   Event() { CheckCuda(cudaEventCreate(&handle)); }
@@ -394,13 +394,13 @@ float TimeSobel(const Image& image, const DeviceImages& gpu, Mode mode,
   };
   const Event start;
   const Event stop;
-  for (int i = 0; i < kWarmups; ++i) {
+  for (int i = 0; i < warmups; ++i) {
     launch();
   }
-  std::vector<float> samples(kSamples);
+  std::vector<float> samples(sample_count);
   for (float& elapsed : samples) {
     CheckCuda(cudaEventRecord(start.handle));
-    for (int i = 0; i < kLaunchesPerSample; ++i) {
+    for (int i = 0; i < launches_per_sample; ++i) {
       launch();
     }
     CheckCuda(cudaEventRecord(stop.handle));
@@ -408,7 +408,7 @@ float TimeSobel(const Image& image, const DeviceImages& gpu, Mode mode,
     CheckCuda(cudaEventElapsedTime(&elapsed, start.handle, stop.handle));
   }
   std::sort(samples.begin(), samples.end());
-  return samples[kSamples / 2] / kLaunchesPerSample;
+  return samples[sample_count / 2] / launches_per_sample;
 }
 
 const char* ModeName(Mode mode) {
@@ -438,7 +438,7 @@ void PrintTiming(const Image& image, const DeviceImages& gpu, Mode mode,
 void BenchmarkImage(int width, int height) {
   const Image image = SyntheticImage(width, height);
   const DeviceImages gpu(image);
-  const dim3 window_block(kWindowBlockWidth, kWindowBlockHeight);
+  const dim3 window_block(window_block_width, window_block_height);
   for (const dim3 block :
        {dim3(8, 8), dim3(16, 16), dim3(32, 4), window_block, dim3(32, 16)}) {
     for (Mode mode : {Mode::kGlobal, Mode::kShared}) {
@@ -457,9 +457,9 @@ void RunBenchmark() {
   cudaDeviceProp properties{};
   CheckCuda(cudaGetDevice(&device));
   CheckCuda(cudaGetDeviceProperties(&properties, device));
-  std::cout << "GPU=" << properties.name << " warmups=" << kWarmups
-            << " samples=" << kSamples
-            << " launches_per_sample=" << kLaunchesPerSample << '\n'
+  std::cout << "GPU=" << properties.name << " warmups=" << warmups
+            << " samples=" << sample_count
+            << " launches_per_sample=" << launches_per_sample << '\n'
             << std::fixed << std::setprecision(6);
   BenchmarkImage(640, 480);
   BenchmarkImage(1920, 1080);
@@ -489,7 +489,7 @@ int main(int argc, char** argv) {
     } else if ((argc == 4 || argc == 5) && std::string(argv[1]) == "--profile") {
       const dim3 block = argc == 5
                              ? ParseBlock(argv[4])
-                             : dim3(kWindowBlockWidth, kWindowBlockHeight);
+                             : dim3(window_block_width, window_block_height);
       RunProfile(ParseMode(argv[2]), ParseRows(argv[3]), block);
     } else {
       RunSubmission(ParseOptions(argc, argv));
