@@ -28,21 +28,10 @@ def check_image(executable, folder, name, pixels):
     if name == "course-example":
         np.testing.assert_array_equal(expected, [[0, 0, 0], [0, 40, 0], [0, 0, 0]])
 
-    variants = [("default", None, None), ("shared", None, None)]
-    variants += [
-        (mode, 1, block)
-        for mode in ("global", "shared")
-        for block in ("8x8", "16x16", "32x4", "32x8", "32x16")
-    ]
-    variants += [(mode, rows, "32x8") for mode in ("global", "shared") for rows in (4, 8)]
-    for mode, rows, block in variants:
+    for mode in ("default", "global", "shared"):
         command = [str(executable), "--input", str(source), "--output", str(target)]
         if mode != "default":
             command += ["--mode", mode]
-        if rows is not None:
-            command += ["--rows", str(rows)]
-        if block is not None:
-            command += ["--block", block]
         subprocess.run(command, check=True)
         with Image.open(target) as result:
             assert result.mode == "L" and result.format == "PNG"
@@ -51,7 +40,7 @@ def check_image(executable, folder, name, pixels):
         assert actual.shape == expected.shape
         errors = np.abs(actual.astype(np.int16) - expected)
         print(
-            f"{name:16} {mode:13} rows={rows or 'default'} block={block or 'default'} "
+            f"{name:16} {mode:13} "
             f"max_error={errors.max()} "
             f"mismatched={np.count_nonzero(errors)} above_5={np.count_nonzero(errors > 5)}"
         )
@@ -77,11 +66,11 @@ def check_invalid(executable, folder):
         ["--input", str(transparent), *target],
         ["--input", str(wide), *target],
         ["--mode", "invalid", "--input", str(malformed), *target],
-        ["--rows", "2", "--input", str(malformed), *target],
-        ["--profile", "shared", "8", "32x4"],
-        ["--profile", "shared-vector", "1"],
-        ["--profile", "global", "4", "32x4"],
-        ["--profile", "global", "1", "7x7"],
+        ["--rows", "8", "--input", str(malformed), *target],
+        ["--block", "32x8", "--input", str(malformed), *target],
+        ["--profile", "shared"],
+        ["--benchmark"],
+        ["--input"],
     ]
     for args in cases:
         result = subprocess.run(base + args, capture_output=True)
