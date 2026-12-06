@@ -28,15 +28,28 @@ def check_image(executable, folder, name, pixels):
     if name == "course-example":
         np.testing.assert_array_equal(expected, [[0, 0, 0], [0, 40, 0], [0, 0, 0]])
 
-    variants = [("default", None), ("shared", None)]
-    variants += [(mode, rows) for mode in ("global", "shared", "shared-flat") for rows in (1, 4, 8)]
-    variants += [("shared-linear", 1), ("shared-rows", 1)]
-    for mode, rows in variants:
+    variants = [("default", None, None)]
+    variants += [
+        (mode, 1, block)
+        for mode in ("global", "shared")
+        for block in ("8x8", "16x16", "32x4", "32x8", "32x16")
+    ]
+    variants += [
+        (mode, rows, "32x8")
+        for mode in ("global", "shared")
+        for rows in (4, 8)
+    ]
+    variants += [
+        ("shared-vector", 1, block) for block in ("32x4", "32x8", "32x16")
+    ]
+    for mode, rows, block in variants:
         command = [str(executable), "--input", str(source), "--output", str(target)]
         if mode != "default":
             command += ["--mode", mode]
         if rows is not None:
             command += ["--rows", str(rows)]
+        if block is not None:
+            command += ["--block", block]
         subprocess.run(command, check=True)
         with Image.open(target) as result:
             assert result.mode == "L" and result.format == "PNG"
@@ -45,7 +58,8 @@ def check_image(executable, folder, name, pixels):
         assert actual.shape == expected.shape
         errors = np.abs(actual.astype(np.int16) - expected)
         print(
-            f"{name:16} {mode:13} rows={rows or 'default'} max_error={errors.max()} "
+            f"{name:16} {mode:13} rows={rows or 'default'} block={block or 'default'} "
+            f"max_error={errors.max()} "
             f"mismatched={np.count_nonzero(errors)} above_5={np.count_nonzero(errors > 5)}"
         )
         np.testing.assert_array_equal(actual, expected)
@@ -71,8 +85,10 @@ def check_invalid(executable, folder):
         ["--input", str(wide), *target],
         ["--mode", "invalid", "--input", str(malformed), *target],
         ["--rows", "2", "--input", str(malformed), *target],
-        ["--mode", "shared-linear", "--rows", "8", "--input", str(malformed), *target],
-        ["--profile", "shared-rows", "4"],
+        ["--profile", "shared-vector", "4"],
+        ["--profile", "shared-vector", "1", "16x16"],
+        ["--profile", "global", "4", "32x4"],
+        ["--profile", "global", "1", "7x7"],
     ]
     for args in cases:
         result = subprocess.run(base + args, capture_output=True)
@@ -112,6 +128,10 @@ def main():
                 "full-tile": rng.integers(0, 256, (64, 32), dtype=np.uint8),
                 "above-tile": rng.integers(0, 256, (65, 33), dtype=np.uint8),
                 "interior-tiles": rng.integers(0, 256, (145, 100), dtype=np.uint8),
+                "vector-tail-1": rng.integers(0, 256, (17, 129), dtype=np.uint8),
+                "vector-tail-2": rng.integers(0, 256, (17, 130), dtype=np.uint8),
+                "vector-tail-3": rng.integers(0, 256, (17, 131), dtype=np.uint8),
+                "vector-aligned": rng.integers(0, 256, (33, 260), dtype=np.uint8),
                 "photo-rgb": np.asarray(photo),
             }
         for name, pixels in cases.items():
