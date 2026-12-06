@@ -18,7 +18,7 @@ enum class Mode { kGlobal, kSharedLinear, kSharedRows, kSharedFlat, kShared };
 
 constexpr int kWindowBlockWidth = 32;
 constexpr int kWindowBlockHeight = 8;
-constexpr int kDefaultRows = 8;
+constexpr int kDefaultRows = 1;
 
 __device__ bool IsBorder(int x, int y, int width, int height) {
   return x == 0 || y == 0 || x == width - 1 || y == height - 1;
@@ -314,7 +314,7 @@ void PrintHelp() {
                "Output: single-channel 8-bit PNG.\n"
                "Modes: global (default), shared, shared-flat, shared-linear, "
                "shared-rows.\n"
-               "Rows per thread: 1, 4 or 8 (default: 8).\n"
+               "Rows per thread: 1, 4 or 8 (default: 1).\n"
                "Legacy modes shared-linear and shared-rows require --rows 1.\n"
                "--profile runs one kernel on a 3840x2160 synthetic image.\n";
 }

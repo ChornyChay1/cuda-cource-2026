@@ -20,7 +20,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_COMPILER="$cuda_compiler"
 cmake --build build --target submission --parallel
 python3 tests/check.py build/submission | tee build/results/check.txt
-./build/submission --input data/input.png --output build/results/edges.png --mode shared
+./build/submission --input data/input.png --output build/results/edges.png --mode shared --rows 8
 ./build/submission --benchmark | tee build/results/benchmark.txt
 
 profile_failed=0
