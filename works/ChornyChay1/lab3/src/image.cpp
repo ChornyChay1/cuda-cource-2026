@@ -39,9 +39,9 @@ Image ReadGrayPng(const std::string& path) {
       (color != LCT_GREY && color != LCT_RGB)) {
     throw InputError("Expected 8-bit grayscale or RGB PNG");
   }
-  constexpr unsigned kMaxDimension = std::numeric_limits<int>::max() - 64;
-  if (width == 0 || height == 0 || width > kMaxDimension ||
-      height > kMaxDimension) {
+  constexpr unsigned max_dimension = std::numeric_limits<int>::max() - 64;
+  if (width == 0 || height == 0 || width > max_dimension ||
+      height > max_dimension) {
     throw InputError("Invalid PNG dimensions");
   }
   state.info_raw.colortype = color;
