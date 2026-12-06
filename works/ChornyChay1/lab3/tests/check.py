@@ -28,10 +28,15 @@ def check_image(executable, folder, name, pixels):
     if name == "course-example":
         np.testing.assert_array_equal(expected, [[0, 0, 0], [0, 40, 0], [0, 0, 0]])
 
-    for mode in ("default", "global", "shared"):
+    variants = [("default", None), ("shared", None)]
+    variants += [(mode, rows) for mode in ("global", "shared", "shared-flat") for rows in (1, 4, 8)]
+    variants += [("shared-linear", 1), ("shared-rows", 1)]
+    for mode, rows in variants:
         command = [str(executable), "--input", str(source), "--output", str(target)]
         if mode != "default":
             command += ["--mode", mode]
+        if rows is not None:
+            command += ["--rows", str(rows)]
         subprocess.run(command, check=True)
         with Image.open(target) as result:
             assert result.mode == "L" and result.format == "PNG"
@@ -40,7 +45,7 @@ def check_image(executable, folder, name, pixels):
         assert actual.shape == expected.shape
         errors = np.abs(actual.astype(np.int16) - expected)
         print(
-            f"{name:16} {mode:7} max_error={errors.max()} "
+            f"{name:16} {mode:13} rows={rows or 'default'} max_error={errors.max()} "
             f"mismatched={np.count_nonzero(errors)} above_5={np.count_nonzero(errors > 5)}"
         )
         np.testing.assert_array_equal(actual, expected)
@@ -65,6 +70,9 @@ def check_invalid(executable, folder):
         ["--input", str(transparent), *target],
         ["--input", str(wide), *target],
         ["--mode", "invalid", "--input", str(malformed), *target],
+        ["--rows", "2", "--input", str(malformed), *target],
+        ["--mode", "shared-linear", "--rows", "8", "--input", str(malformed), *target],
+        ["--profile", "shared-rows", "4"],
     ]
     for args in cases:
         result = subprocess.run(base + args, capture_output=True)
@@ -100,6 +108,10 @@ def main():
                 "narrow": np.full((7, 2), 200, dtype=np.uint8),
                 "short": np.full((2, 7), 200, dtype=np.uint8),
                 "partial-blocks": random_gray,
+                "below-tile": rng.integers(0, 256, (63, 31), dtype=np.uint8),
+                "full-tile": rng.integers(0, 256, (64, 32), dtype=np.uint8),
+                "above-tile": rng.integers(0, 256, (65, 33), dtype=np.uint8),
+                "interior-tiles": rng.integers(0, 256, (145, 100), dtype=np.uint8),
                 "photo-rgb": np.asarray(photo),
             }
         for name, pixels in cases.items():
