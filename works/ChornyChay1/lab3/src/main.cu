@@ -14,11 +14,11 @@
 
 namespace {
 
-enum class Mode { kGlobal, kShared, kSharedVector };
+enum class Mode { kGlobal, kShared };
 
 constexpr int kWindowBlockWidth = 32;
 constexpr int kWindowBlockHeight = 8;
-constexpr int kDefaultRows = 1;
+constexpr int kSharedRows = 8;
 
 __device__ bool IsBorder(int x, int y, int width, int height) {
   return x == 0 || y == 0 || x == width - 1 || y == height - 1;
@@ -187,127 +187,6 @@ __global__ void SobelSharedWindow(const std::uint8_t* input,
   RunSobelColumn<Rows>(tile + center, kTileWidth, output, width, height, x, y);
 }
 
-// Four consecutive pixels form one aligned 32-bit memory access.
-__device__ uchar4 ReadFour(const std::uint8_t* input, int width, int height,
-                           int x, int y) {
-  if (y < 0 || y >= height || x >= width) {
-    return uchar4{};
-  }
-  const std::size_t index = static_cast<std::size_t>(y) * width + x;
-  if (width - x >= 4 && index % 4 == 0) {
-    return *reinterpret_cast<const uchar4*>(input + index);
-  }
-  return make_uchar4(ReadPixel(input, width, height, x, y),
-                     ReadPixel(input, width, height, x + 1, y),
-                     ReadPixel(input, width, height, x + 2, y),
-                     ReadPixel(input, width, height, x + 3, y));
-}
-
-__device__ void WriteFour(std::uint8_t* output, int width, int x, int y,
-                          uchar4 pixels) {
-  const std::size_t index = static_cast<std::size_t>(y) * width + x;
-  if (width - x >= 4 && index % 4 == 0) {
-    *reinterpret_cast<uchar4*>(output + index) = pixels;
-    return;
-  }
-  output[index] = pixels.x;
-  if (x + 1 < width) {
-    output[index + 1] = pixels.y;
-  }
-  if (x + 2 < width) {
-    output[index + 2] = pixels.z;
-  }
-  if (x + 3 < width) {
-    output[index + 3] = pixels.w;
-  }
-}
-
-// Column contributions: the horizontal version of the sliding window.
-__device__ SobelRow Column(int top, int middle, int bottom) {
-  return {bottom - top, top + 2 * middle + bottom};
-}
-
-__device__ std::uint8_t ColumnMagnitude(SobelRow left, SobelRow middle,
-                                       SobelRow right) {
-  const int gx = right.weighted_sum - left.weighted_sum;
-  const int gy = left.difference + 2 * middle.difference + right.difference;
-  return GradientMagnitude(gx, gy);
-}
-
-template <int BlockHeight>
-__global__ void SobelSharedVector(const std::uint8_t* input,
-                                  std::uint8_t* output, int width, int height) {
-  constexpr int kBlockWidth = 32;
-  __shared__ uchar4 tile[BlockHeight + 2][kBlockWidth + 2];
-
-  const int tx = threadIdx.x;
-  const int ty = threadIdx.y;
-  const int origin_x = blockIdx.x * (4 * kBlockWidth);
-  const int origin_y = blockIdx.y * BlockHeight;
-  const int x = origin_x + 4 * tx;
-  const int y = origin_y + ty;
-
-  // Interior and top/bottom halo, four pixels per thread.
-  tile[ty + 1][tx + 1] = ReadFour(input, width, height, x, y);
-  if (ty == 0) {
-    tile[0][tx + 1] = ReadFour(input, width, height, x, origin_y - 1);
-  }
-  if (ty == BlockHeight - 1) {
-    tile[BlockHeight + 1][tx + 1] =
-        ReadFour(input, width, height, x, origin_y + BlockHeight);
-  }
-
-  // Only the adjacent byte of each side word is needed, including corners.
-  const int thread = ty * kBlockWidth + tx;
-  if (thread < 2 * (BlockHeight + 2)) {
-    const int row = thread / 2;
-    const int halo_y = origin_y + row - 1;
-    if (thread % 2 == 0) {
-      tile[row][0] = make_uchar4(
-          0, 0, 0, ReadPixel(input, width, height, origin_x - 1, halo_y));
-    } else {
-      tile[row][kBlockWidth + 1] = make_uchar4(
-          ReadPixel(input, width, height, origin_x + 4 * kBlockWidth, halo_y),
-          0, 0, 0);
-    }
-  }
-  __syncthreads();
-
-  if (x >= width || y >= height) {
-    return;
-  }
-
-  uchar4 result{};
-  if (y > 0 && y < height - 1) {
-    const uchar4 top = tile[ty][tx + 1];
-    const uchar4 middle = tile[ty + 1][tx + 1];
-    const uchar4 bottom = tile[ty + 2][tx + 1];
-
-    const SobelRow a = Column(tile[ty][tx].w, tile[ty + 1][tx].w,
-                              tile[ty + 2][tx].w);
-    const SobelRow b = Column(top.x, middle.x, bottom.x);
-    const SobelRow c = Column(top.y, middle.y, bottom.y);
-    const SobelRow d = Column(top.z, middle.z, bottom.z);
-    const SobelRow e = Column(top.w, middle.w, bottom.w);
-    const SobelRow f = Column(tile[ty][tx + 2].x, tile[ty + 1][tx + 2].x,
-                              tile[ty + 2][tx + 2].x);
-
-    if (x > 0 && x < width - 1) {
-      result.x = ColumnMagnitude(a, b, c);
-    }
-    if (x + 1 < width - 1) {
-      result.y = ColumnMagnitude(b, c, d);
-    }
-    if (x + 2 < width - 1) {
-      result.z = ColumnMagnitude(c, d, e);
-    }
-    if (x + 3 < width - 1) {
-      result.w = ColumnMagnitude(d, e, f);
-    }
-  }
-  WriteFour(output, width, x, y, result);
-}
-
 void CheckCuda(cudaError_t status) {
   if (status != cudaSuccess) {
     throw std::runtime_error(cudaGetErrorString(status));
@@ -329,17 +208,7 @@ void LaunchWindow(const std::uint8_t* input, std::uint8_t* output, int width,
 
 void LaunchSobel(const std::uint8_t* input, std::uint8_t* output, int width,
                  int height, Mode mode, dim3 block, int rows) {
-  if (mode == Mode::kSharedVector) {
-    const dim3 grid(1 + (width - 1) / (4 * block.x),
-                    1 + (height - 1) / block.y);
-    if (block.y == 4) {
-      SobelSharedVector<4><<<grid, block>>>(input, output, width, height);
-    } else if (block.y == 8) {
-      SobelSharedVector<8><<<grid, block>>>(input, output, width, height);
-    } else {
-      SobelSharedVector<16><<<grid, block>>>(input, output, width, height);
-    }
-  } else if (rows == 4) {
+  if (rows == 4) {
     LaunchWindow<4>(input, output, width, height, mode);
   } else if (rows == 8) {
     LaunchWindow<8>(input, output, width, height, mode);
@@ -381,7 +250,7 @@ struct Options {
   std::string input;
   std::string output;
   Mode mode = Mode::kGlobal;
-  int rows = kDefaultRows;
+  int rows = 0;
   dim3 block{kWindowBlockWidth, kWindowBlockHeight};
 };
 
@@ -390,11 +259,10 @@ void PrintHelp() {
                "[--rows N] [--block WxH]\n"
                "       submission --benchmark\n"
                "       submission --profile MODE N [WxH]\n"
-               "Modes: global (default), shared, shared-vector.\n"
-               "Rows per thread: 1 (default), 4 or 8; rows > 1 need 32x8.\n"
-               "Blocks: 8x8, 16x16, 32x4, 32x8 (default), 32x16.\n"
-               "shared-vector computes 4 horizontal pixels; needs rows=1 "
-               "and block width 32.\n";
+               "Modes: global (default), shared.\n"
+               "Rows per thread: 1, 4 or 8; rows > 1 need 32x8.\n"
+               "Defaults: global 1, shared 8 (with block 32x8).\n"
+               "Blocks: 8x8, 16x16, 32x4, 32x8 (default), 32x16.\n";
 }
 
 Mode ParseMode(const std::string& value) {
@@ -403,9 +271,6 @@ Mode ParseMode(const std::string& value) {
   }
   if (value == "shared") {
     return Mode::kShared;
-  }
-  if (value == "shared-vector") {
-    return Mode::kSharedVector;
   }
   throw InputError("Unknown mode: " + value);
 }
@@ -436,12 +301,8 @@ int ParseRows(const std::string& value) {
   throw InputError("Rows must be 1, 4 or 8");
 }
 
-void CheckConfiguration(Mode mode, int rows, dim3 block) {
-  if (mode == Mode::kSharedVector) {
-    if (rows != 1 || block.x != 32) {
-      throw InputError("shared-vector needs rows=1 and block width 32");
-    }
-  } else if (rows > 1 && (block.x != 32 || block.y != 8)) {
+void CheckConfiguration(int rows, dim3 block) {
+  if (rows > 1 && (block.x != 32 || block.y != 8)) {
     throw InputError("Vertical windows need block 32x8");
   }
 }
@@ -471,7 +332,13 @@ Options ParseOptions(int argc, char** argv) {
   if (options.input.empty() || options.output.empty()) {
     throw InputError("--input and --output are required");
   }
-  CheckConfiguration(options.mode, options.rows, options.block);
+  if (options.rows == 0) {
+    options.rows = options.mode == Mode::kShared && options.block.x == 32 &&
+                           options.block.y == 8
+                       ? kSharedRows
+                       : 1;
+  }
+  CheckConfiguration(options.rows, options.block);
   return options;
 }
 
@@ -524,13 +391,7 @@ float TimeSobel(const Image& image, const DeviceImages& gpu, Mode mode,
 }
 
 const char* ModeName(Mode mode) {
-  if (mode == Mode::kGlobal) {
-    return "global";
-  }
-  if (mode == Mode::kShared) {
-    return "shared";
-  }
-  return "shared-vector";
+  return mode == Mode::kGlobal ? "global" : "shared";
 }
 
 Image SyntheticImage(int width, int height) {
@@ -562,9 +423,6 @@ void BenchmarkImage(int width, int height) {
     for (Mode mode : {Mode::kGlobal, Mode::kShared}) {
       PrintTiming(image, gpu, mode, block, 1);
     }
-    if (block.x == 32) {
-      PrintTiming(image, gpu, Mode::kSharedVector, block, 1);
-    }
   }
   for (int rows : {4, 8}) {
     for (Mode mode : {Mode::kGlobal, Mode::kShared}) {
@@ -589,7 +447,7 @@ void RunBenchmark() {
 }
 
 void RunProfile(Mode mode, int rows, dim3 block) {
-  CheckConfiguration(mode, rows, block);
+  CheckConfiguration(rows, block);
   const Image image = SyntheticImage(3840, 2160);
   const DeviceImages gpu(image);
   LaunchSobel(gpu.input.get(), gpu.output.get(), image.width, image.height,
