@@ -27,7 +27,7 @@ __device__ std::uint8_t Sobel(const std::uint8_t* center, int stride) {
                  (bottom[1] - bottom[-1]);
   const int gy =
       (bottom[-1] - top[-1]) + 2 * (bottom[0] - top[0]) + (bottom[1] - top[1]);
-  const int rounded = static_cast<int>(sqrtf(gx * gx + gy * gy) + 0.5f);
+  const int rounded = sqrtf(gx * gx + gy * gy) + 0.5f;
   return rounded > 255 ? 255 : rounded;
 }
 
@@ -248,7 +248,8 @@ const char* ModeName(Mode mode) {
 }
 
 void BenchmarkImage(int width, int height) {
-  const std::size_t count = static_cast<std::size_t>(width) * height;
+  const std::size_t row_size = width;
+  const std::size_t count = row_size * height;
   Image image{width, height, std::vector<std::uint8_t>(count)};
   std::mt19937 rng(42);
   for (auto& pixel : image.pixels) {

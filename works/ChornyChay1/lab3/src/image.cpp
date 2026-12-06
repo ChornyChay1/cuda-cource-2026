@@ -46,7 +46,9 @@ Image ReadGrayPng(const std::string& path) {
   }
   state.info_raw.colortype = color;
   state.info_raw.bitdepth = 8;
-  Image image{static_cast<int>(width), static_cast<int>(height), {}};
+  const int image_width = width;
+  const int image_height = height;
+  Image image{image_width, image_height, {}};
   CheckRead(lodepng::decode(image.pixels, width, height, state, encoded), path);
   if (state.info_png.color.key_defined) {
     throw InputError("PNG transparency is not supported");
