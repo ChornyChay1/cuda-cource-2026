@@ -25,6 +25,7 @@
 !system/
 !system/**/
 !system/**/example.py
+!system/sum_add/example.cu
 !system/**/test_example.py
 !system/**/requirements.txt
 !system/**/README.md
