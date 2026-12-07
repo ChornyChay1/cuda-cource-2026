@@ -70,32 +70,51 @@ __device__ SobelRow ReadSobelRow(const std::uint8_t* center) {
   return {right - left, left + 2 * center[0] + right};
 }
 
-__device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
-                               std::uint8_t* output, int width, int height,
-                               int x, int first_y) {
+__device__ void WriteSobelColumn(const std::uint8_t* input, int input_stride,
+                                 std::uint8_t* output, int width, int height,
+                                 int first_y) {
   const std::size_t stride = width;
+  const int begin = first_y == 0 ? 1 : 0;
+  const int end = min(shared_rows, height - 1 - first_y);
+
+  if (first_y == 0) {
+    output[0] = 0;
+  }
+  if (first_y + shared_rows >= height) {
+    output[(height - 1 - first_y) * stride] = 0;
+  }
+  if (begin >= end) {
+    return;
+  }
+
+  input += begin * input_stride;
   SobelRow top = ReadSobelRow(input - input_stride);
   SobelRow middle = ReadSobelRow(input);
-
-  for (int i = 0; i < shared_rows; ++i) {
-    const int y = first_y + i;
+  for (int i = begin; i < end; ++i) {
     const SobelRow bottom = ReadSobelRow(input + input_stride);
-    if (x < width && y < height) {
-      const std::size_t row = y;
-      if (IsBorder(x, y, width, height)) {
-        output[row * stride + x] = 0;
-      } else {
-        const int gx = top.difference + 2 * middle.difference + bottom.difference;
-        const int gy = bottom.weighted_sum - top.weighted_sum;
-        output[row * stride + x] = GradientMagnitude(gx, gy);
-      }
-    }
+    const int gx = top.difference + 2 * middle.difference + bottom.difference;
+    const int gy = bottom.weighted_sum - top.weighted_sum;
+    output[i * stride] = GradientMagnitude(gx, gy);
     top = middle;
     middle = bottom;
     input += input_stride;
+  }
+}
 
-    // All threads must reach the barrier, including out-of-image threads.
-    __syncthreads();
+__device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
+                               std::uint8_t* output, int width, int height,
+                               int x, int first_y) {
+  if (x >= width || first_y >= height) {
+    return;
+  }
+  const std::size_t stride = width;
+  output += first_y * stride + x;
+  if (x == 0 || x == width - 1) {
+    for (int i = 0; i < shared_rows && first_y + i < height; ++i) {
+      output[i * stride] = 0;
+    }
+  } else {
+    WriteSobelColumn(input, input_stride, output, width, height, first_y);
   }
 }
 
@@ -106,22 +125,27 @@ __global__ void SobelShared(const std::uint8_t* input, std::uint8_t* output,
   constexpr int output_height = window_block_height * shared_rows;
   constexpr int tile_width = output_width + 2 * halo;
   constexpr int tile_height = output_height + 2 * halo;
-  constexpr int threads = window_block_width * window_block_height;
   __shared__ std::uint8_t tile[tile_height * tile_width];
 
   const int origin_x = blockIdx.x * output_width;
   const int origin_y = blockIdx.y * output_height;
   const int tx = threadIdx.x;
   const int ty = threadIdx.y;
-  const int thread = ty * window_block_width + tx;
-  for (int i = thread; i < tile_height * tile_width; i += threads) {
-    const int tile_x = i % tile_width;
-    const int tile_y = i / tile_width;
+  // Each warp loads consecutive pixels from one image row.
+  for (int row = ty; row < tile_height; row += window_block_height) {
+    const int input_y = origin_y + row - halo;
+    tile[row * tile_width + tx + halo] =
+        ReadPixel(input, width, height, origin_x + tx, input_y);
 
-    // The first and last rows and columns are the halo.
-    const int input_x = origin_x + tile_x - halo;
-    const int input_y = origin_y + tile_y - halo;
-    tile[i] = ReadPixel(input, width, height, input_x, input_y);
+    // Load the two side halo pixels separately.
+    if (tx == 0) {
+      tile[row * tile_width] =
+          ReadPixel(input, width, height, origin_x - halo, input_y);
+    }
+    if (tx == window_block_width - 1) {
+      tile[row * tile_width + output_width + halo] =
+          ReadPixel(input, width, height, origin_x + output_width, input_y);
+    }
   }
   __syncthreads();
 
