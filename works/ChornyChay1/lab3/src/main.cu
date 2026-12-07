@@ -70,31 +70,34 @@ __device__ SobelRow ReadSobelRow(const std::uint8_t* center) {
   return {right - left, left + 2 * center[0] + right};
 }
 
-template <bool Interior>
 __device__ void WriteSobelColumn(const std::uint8_t* input, int input_stride,
                                  std::uint8_t* output, int width, int height,
                                  int first_y) {
-  SobelRow top =
-      Interior || first_y > 0 ? ReadSobelRow(input - input_stride) : SobelRow{};
+  const std::size_t stride = width;
+  const int begin = first_y == 0 ? 1 : 0;
+  const int end = min(shared_rows, height - 1 - first_y);
+
+  if (first_y == 0) {
+    output[0] = 0;
+  }
+  if (first_y + shared_rows >= height) {
+    output[(height - 1 - first_y) * stride] = 0;
+  }
+  if (begin >= end) {
+    return;
+  }
+
+  input += begin * input_stride;
+  SobelRow top = ReadSobelRow(input - input_stride);
   SobelRow middle = ReadSobelRow(input);
-#pragma unroll
-  for (int i = 0; i < shared_rows; ++i) {
-    const int y = first_y + i;
-    if (!Interior && y >= height) {
-      break;
-    }
-    const std::size_t row = i;
-    const SobelRow bottom =
-        Interior || y + 1 < height
-            ? ReadSobelRow(input + (row + 1) * input_stride)
-            : SobelRow{};
+  for (int i = begin; i < end; ++i) {
+    const SobelRow bottom = ReadSobelRow(input + input_stride);
     const int gx = top.difference + 2 * middle.difference + bottom.difference;
     const int gy = bottom.weighted_sum - top.weighted_sum;
-    output[row * width] =
-        !Interior && (y == 0 || y == height - 1) ? 0
-                                                 : GradientMagnitude(gx, gy);
+    output[i * stride] = GradientMagnitude(gx, gy);
     top = middle;
     middle = bottom;
+    input += input_stride;
   }
 }
 
@@ -110,12 +113,8 @@ __device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
     for (int i = 0; i < shared_rows && first_y + i < height; ++i) {
       output[i * stride] = 0;
     }
-  } else if (first_y > 0 && first_y + shared_rows < height) {
-    WriteSobelColumn<true>(input, input_stride, output, width, height,
-                           first_y);
   } else {
-    WriteSobelColumn<false>(input, input_stride, output, width, height,
-                            first_y);
+    WriteSobelColumn(input, input_stride, output, width, height, first_y);
   }
 }
 
