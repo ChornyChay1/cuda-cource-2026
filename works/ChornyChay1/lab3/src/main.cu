@@ -125,27 +125,22 @@ __global__ void SobelShared(const std::uint8_t* input, std::uint8_t* output,
   constexpr int output_height = window_block_height * shared_rows;
   constexpr int tile_width = output_width + 2 * halo;
   constexpr int tile_height = output_height + 2 * halo;
+  constexpr int threads = window_block_width * window_block_height;
   __shared__ std::uint8_t tile[tile_height * tile_width];
 
   const int origin_x = blockIdx.x * output_width;
   const int origin_y = blockIdx.y * output_height;
   const int tx = threadIdx.x;
   const int ty = threadIdx.y;
-  // Each warp loads consecutive pixels from one image row.
-  for (int row = ty; row < tile_height; row += window_block_height) {
-    const int input_y = origin_y + row - halo;
-    tile[row * tile_width + tx + halo] =
-        ReadPixel(input, width, height, origin_x + tx, input_y);
+  const int thread = ty * window_block_width + tx;
+  for (int i = thread; i < tile_height * tile_width; i += threads) {
+    const int tile_x = i % tile_width;
+    const int tile_y = i / tile_width;
 
-    // Load the two side halo pixels separately.
-    if (tx == 0) {
-      tile[row * tile_width] =
-          ReadPixel(input, width, height, origin_x - halo, input_y);
-    }
-    if (tx == window_block_width - 1) {
-      tile[row * tile_width + output_width + halo] =
-          ReadPixel(input, width, height, origin_x + output_width, input_y);
-    }
+    // The first and last rows and columns are the halo.
+    const int input_x = origin_x + tile_x - halo;
+    const int input_y = origin_y + tile_y - halo;
+    tile[i] = ReadPixel(input, width, height, input_x, input_y);
   }
   __syncthreads();
 
