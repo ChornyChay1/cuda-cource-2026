@@ -1,0 +1,8 @@
+nvcc -std=c++17 -O3 -lineinfo -arch=sm_75 -Xptxas=-v compute/register_spill/example.cu -o build/sm_75/register_spill
+nvcc -std=c++17 -O3 -lineinfo -arch=sm_75 -Xptxas=-v --maxrregcount=32 compute/register_spill/example.cu -o build/sm_75/register_spill_r32
+
+    160 bytes stack frame, 312 bytes spill stores, 312 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers, 160 bytes cumulative stack size, 368 bytes cmem[0]
+
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 0 barriers, 368 bytes cmem[0]

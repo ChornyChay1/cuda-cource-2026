@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Оптимизация и отладка CUDA-программ · Лекция 06 · CUDA</title>
+<link rel="icon" href="../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../03-memory/lesson.css">
+<link rel="stylesheet" href="../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../assets/site.css">
+</head>
+<body><main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list"><li><a href="../../index.html">Курс CUDA</a></li><li><a href="../index.html">Лекции</a></li><li><span aria-current="page">Лекция 06</span></li></ol></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 06</p><h1>Оптимизация и отладка CUDA-программ</h1>
+<p class="lead">Разбираем программу по шагам: сначала проверяем результат, затем ищем причину затрат и измеряем изменения.</p>
+<p>Все проверки и примеры можешь запустить сам на кластере Громозека.</p>
+<p class="lecture-slide-link"><a href="https://docs.google.com/presentation/d/1PLjoxJDapzkv7VinlH7ixSoINRNj_ECVKunYkkv1Euc/edit?slide=id.p1#slide=id.p1" target="_blank" rel="noopener">Слайды лекции 06</a></p></header>
+<section class="course-section" aria-labelledby="investigation"><h2 id="investigation">Порядок исследования</h2>
+<p>При разборе кода начнём с корректности, а затем перейдём к отчётам и профилированию.</p>
+<ol class="lesson-overview">
+<li><a href="sanitizer/index.html">Compute Sanitizer: проверяем корректность</a><p>Программа сообщает PASS, но между потоками есть гонка — проверяем память и барьеры до профилирования.</p></li>
+<li><a href="system/index.html">Nsight Systems: исследуем систему</a><p>Между короткими ядрами GPU простаивает — по временной шкале отделяем копирование данных от вычислений.</p></li>
+<li><a href="compute/index.html">Nsight Compute: исследуем ядро</a><p>Корректное ядро работает медленно — сравниваем использование регистров, зависимости инструкций и обращения к памяти.</p></li>
+</ol></section>
+<nav class="lesson-nav" aria-label="Навигация курса"><a href="../index.html">← Все лекции</a></nav>
+</main></body></html>

@@ -12,6 +12,9 @@ build/
 develop-eggs/
 dist/
 downloads/
+!/docs/site/lectures/06-debug-profile/downloads/
+/docs/site/lectures/06-debug-profile/downloads/*
+!/docs/site/lectures/06-debug-profile/downloads/*.zip
 eggs/
 .eggs/
 lib/

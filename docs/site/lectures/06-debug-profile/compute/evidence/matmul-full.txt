@@ -1,0 +1,3 @@
+4096 x 4096 FP32: cuBLAS reference PASS
+Matmul     9.958 ms   13.80 TFLOP/s
+cuBLAS     9.008 ms   15.26 TFLOP/s

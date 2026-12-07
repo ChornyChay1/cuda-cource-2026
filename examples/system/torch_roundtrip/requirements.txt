@@ -1,0 +1,3 @@
+# Выбирай сборку torch для CPU или CUDA по инструкции в README.
+torch
+pytest

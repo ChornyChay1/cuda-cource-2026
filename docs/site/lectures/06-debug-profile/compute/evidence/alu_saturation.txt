@@ -1,0 +1,5 @@
+FP32: 131072 FMA/thread; CUDA device has 72 SMs
+dependent   72 blocks     0.381 ms    6335.7 GFLOP/s   PASS
+ilp4        72 blocks     0.200 ms   12092.6 GFLOP/s   PASS
+ilp8        72 blocks     0.195 ms   12359.0 GFLOP/s   PASS
+many       576 blocks     1.464 ms   13203.2 GFLOP/s   PASS

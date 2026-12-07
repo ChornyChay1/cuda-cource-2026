@@ -1,0 +1,10 @@
+mode	repetition	size	iterations	elapsed_ms	exit	comparison
+cpu	1	1048576	20	27.722	0	PASS
+cpu	2	1048576	20	34.003	0	PASS
+cpu	3	1048576	20	26.9	0	PASS
+roundtrip	1	1048576	20	39.349	0	PASS
+roundtrip	2	1048576	20	36.359	0	PASS
+roundtrip	3	1048576	20	39.481	0	PASS
+resident	1	1048576	20	4.167	0	PASS
+resident	2	1048576	20	4.592	0	PASS
+resident	3	1048576	20	4.191	0	PASS

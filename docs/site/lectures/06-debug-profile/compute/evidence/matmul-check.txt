@@ -1,0 +1,2 @@
+128 x 128: CPU reference PASS
+256 x 256: CPU reference PASS

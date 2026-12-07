@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nsight Systems · Оптимизация и отладка CUDA-программ · Лекция 06</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../04-sync-types/lesson04.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="system.css">
+</head>
+<body><main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list"><li><a href="../../../index.html">Курс CUDA</a></li><li><a href="../../index.html">Лекции</a></li><li><a href="../index.html">Лекция 06</a></li><li><span aria-current="page">Nsight Systems</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Разделы статьи"><a href="#code">Код</a><a href="#run">Запуск</a><a href="#capture">Трассы</a><a href="#first-iteration">Первая итерация</a><a href="#compare">Сравнение</a><a href="#verification">Точные события</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 06 / Оптимизация и отладка CUDA-программ</p><h1>Nsight Systems: куда уходит время вызова?</h1><p class="lead">Вход и результат — тензоры на CPU; на каждом шаге считаем x = x * 0.99 + 0.01. Режим cpu оставляет расчёт на CPU, roundtrip переносит тензор на GPU и обратно на каждом шаге, resident — только перед всем циклом и после него. Разберёмся, почему запуск на GPU с частыми копиями оказался медленнее запуска на CPU.</p></header>
+<article class="lesson-unit">
+<section class="listing" id="code" aria-labelledby="listing-torch-roundtrip">
+<header class="listing-header"><h2 id="listing-torch-roundtrip">Код: example.py</h2><div class="actions"><a href="../downloads/torch_roundtrip.zip" download>Скачать пример (.zip)</a><button type="button" data-copy="code-torch-roundtrip" data-copy-fallback="Не получилось скопировать. Скачаем ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<div class="listing-grid"><aside class="reading" aria-labelledby="guide-torch-roundtrip">
+<h3 id="guide-torch-roundtrip">На что смотрим в коде</h3><p><a href="#run">Сразу к запуску ↓</a></p>
+<p><a href="#torch-roundtrip-line-19">Строка 19</a>: Проверим, что calculate принимает вход и возвращает конечный результат на CPU.</p>
+<p><a href="#torch-roundtrip-line-27">Строка 27</a>: Сравним отступы у to(&quot;cuda&quot;) и to(&quot;cpu&quot;) в двух GPU-режимах.</p>
+<p><a href="#torch-roundtrip-line-32">Строка 32</a>: Остановимся у одной строки арифметики: сколько операций в ней записано?</p>
+<p><a href="#torch-roundtrip-line-65">Строка 65</a>: Отделим прогрев от интервала measured_* на строках 70–80.</p>
+<p><a href="#torch-roundtrip-line-84">Строка 84</a>: Проверим полноту сверки и допуски; она идёт после таймера.</p>
+</aside>
+<figure class="code-frame" id="code-torch-roundtrip" data-source="examples/system/torch_roundtrip/example.py"><figcaption>example.py<span class="l04-mobile-code">Длинную строку можно прокрутить внутри кода.</span><span class="hint-how" hidden>Подсказка открывается по нажатию на номер строки или при наведении курсора. ↑/↓ — перейти к соседней подсказке, Esc — закрыть.</span></figcaption>
+<pre><code><span class="source-line key" id="torch-roundtrip-line-1" data-what="Выбираем интерпретатор Python." data-how="env находит python3 в активном окружении." data-why="CUDA-сборку PyTorch выбираем окружением, а не этой строкой."><span class="line-no" aria-hidden="true">1</span><span class="src">#!/usr/bin/env python3</span></span>
+<span class="source-line key" id="torch-roundtrip-line-2" data-what="Называем предмет сравнения." data-how="Три режима различаются передачами одного тензора." data-why="Сравнивать будем полные вызовы, а не только арифметику GPU."><span class="line-no" aria-hidden="true">2</span><span class="src">&quot;&quot;&quot;Одна операция с разным количеством передач между CPU и GPU.&quot;&quot;&quot;</span></span>
+<span class="source-line" id="torch-roundtrip-line-3"><span class="line-no" aria-hidden="true">3</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-4" data-what="Подключаем разбор аргументов." data-how="argparse проверит режим, размер и число итераций." data-why="Параметры работы должны совпадать во всех трёх запусках."><span class="line-no" aria-hidden="true">4</span><span class="src">import argparse</span></span>
+<span class="source-line key" id="torch-roundtrip-line-5" data-what="Подключаем системный интерфейс." data-how="sys даёт stderr и код завершения процесса." data-why="Ошибка окружения не должна выглядеть как успешный замер."><span class="line-no" aria-hidden="true">5</span><span class="src">import sys</span></span>
+<span class="source-line key" id="torch-roundtrip-line-6" data-what="Подключаем часы CPU." data-how="time.perf_counter измеряет прошедшее время вызова." data-why="Это не CUDA Events и не сумма длительностей ядер."><span class="line-no" aria-hidden="true">6</span><span class="src">import time</span></span>
+<span class="source-line" id="torch-roundtrip-line-7"><span class="line-no" aria-hidden="true">7</span><span class="src"></span></span>
+<span class="source-line" id="torch-roundtrip-line-8"><span class="line-no" aria-hidden="true">8</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-9" data-what="Определяем проверку положительного аргумента." data-how="На вход приходит текст из командной строки." data-why="Нельзя сравнивать режимы с пустым тензором или нулём повторений."><span class="line-no" aria-hidden="true">9</span><span class="src">def positive_int(text):</span></span>
+<span class="source-line key" id="torch-roundtrip-line-10" data-what="Начинаем попытку чтения числа." data-how="Исключение от int будет преобразовано в ошибку argparse." data-why="Пользователь получит сообщение о параметре, а не трассировку Python."><span class="line-no" aria-hidden="true">10</span><span class="src">    try:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-11" data-what="Читаем целое число." data-how="int преобразует текст размера или числа итераций." data-why="Обе настройки требуют целых значений."><span class="line-no" aria-hidden="true">11</span><span class="src">        value = int(text)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-12" data-what="Перехватываем неверную запись числа." data-how="ValueError от int сохраняется как причина error." data-why="Ошибка ввода отделена от выполнения PyTorch."><span class="line-no" aria-hidden="true">12</span><span class="src">    except ValueError as error:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-13" data-what="Возвращаем понятную ошибку CLI." data-how="ArgumentTypeError передаёт сообщение в argparse; from сохраняет причину." data-why="Вычисление с неверным размером не запускается."><span class="line-no" aria-hidden="true">13</span><span class="src">        raise argparse.ArgumentTypeError(&quot;нужно целое положительное число&quot;) from error</span></span>
+<span class="source-line key" id="torch-roundtrip-line-14" data-what="Отсекаем ноль и отрицательные числа." data-how="После преобразования сравниваем value с нулём." data-why="int сам по себе допускает значения, которые не подходят опыту."><span class="line-no" aria-hidden="true">14</span><span class="src">    if value &lt;= 0:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-15" data-what="Отклоняем неположительный аргумент." data-how="argparse получает то же сообщение о допустимом числе." data-why="Размер и число повторений проверяются одинаково."><span class="line-no" aria-hidden="true">15</span><span class="src">        raise argparse.ArgumentTypeError(&quot;нужно целое положительное число&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-16" data-what="Возвращаем проверенное число." data-how="Дальше size и iterations уже имеют тип int и больше нуля." data-why="Цикл и создание тензора получают согласованные параметры."><span class="line-no" aria-hidden="true">16</span><span class="src">    return value</span></span>
+<span class="source-line" id="torch-roundtrip-line-17"><span class="line-no" aria-hidden="true">17</span><span class="src"></span></span>
+<span class="source-line" id="torch-roundtrip-line-18"><span class="line-no" aria-hidden="true">18</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-19" data-what="Объявляем общий расчёт." data-how="Функция получает модуль torch, CPU-вход, число итераций и режим." data-why="Одна реализация формулы не даёт случайно сравнить разную математику."><span class="line-no" aria-hidden="true">19</span><span class="src">def calculate(torch, source, iterations, mode):</span></span>
+<span class="source-line key" id="torch-roundtrip-line-20" data-what="Уточняем, где находится результат." data-how="Любой режим возвращает тензор на CPU, не меняя source." data-why="Конечная копия GPU → CPU является частью сравниваемой работы."><span class="line-no" aria-hidden="true">20</span><span class="src">    &quot;&quot;&quot;Вернуть результат на CPU; входной тензор не изменяется.&quot;&quot;&quot;</span></span>
+<span class="source-line key" id="torch-roundtrip-line-21" data-what="Проверяем имя режима." data-how="Разрешены cpu, roundtrip и resident." data-why="Функцию можно вызвать не только через проверенный CLI."><span class="line-no" aria-hidden="true">21</span><span class="src">    if mode not in (&quot;cpu&quot;, &quot;roundtrip&quot;, &quot;resident&quot;):</span></span>
+<span class="source-line key" id="torch-roundtrip-line-22" data-what="Отклоняем неизвестный режим." data-how="ValueError содержит фактическое имя mode." data-why="Опечатка не должна незаметно выбрать другой путь вычисления."><span class="line-no" aria-hidden="true">22</span><span class="src">        raise ValueError(f&quot;Неизвестный режим: {mode}&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-23" data-what="Проверяем CUDA только для GPU-режимов." data-how="Короткое замыкание оставляет CPU-путь независимым от доступности GPU." data-why="Отсутствие CUDA не запрещает CPU-эталон."><span class="line-no" aria-hidden="true">23</span><span class="src">    if mode != &quot;cpu&quot; and not torch.cuda.is_available():</span></span>
+<span class="source-line key" id="torch-roundtrip-line-24" data-what="Объясняем отсутствие CUDA." data-how="RuntimeError предлагает CPU-режим или проверку окружения." data-why="Запрошенный GPU-режим нельзя молча заменить CPU."><span class="line-no" aria-hidden="true">24</span><span class="src">        raise RuntimeError(&quot;CUDA недоступна: выбери --mode cpu или проверь PyTorch и GPU&quot;)</span></span>
+<span class="source-line" id="torch-roundtrip-line-25"><span class="line-no" aria-hidden="true">25</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-26" data-what="Начинаем с исходного CPU-тензора." data-how="result ссылается на source; формула ниже создаёт новый результат." data-why="Следующий прогрев или замер получает неизменённый вход."><span class="line-no" aria-hidden="true">26</span><span class="src">    result = source</span></span>
+<span class="source-line key" id="torch-roundtrip-line-27" data-what="Выбираем подготовку resident." data-how="Только этот режим делает H2D (копию CPU → GPU) до цикла." data-why="На трассе ищем одну входную копию перед серией ядер."><span class="line-no" aria-hidden="true">27</span><span class="src">    if mode == &quot;resident&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-28" data-what="Переносим вход resident на GPU." data-how="to(&quot;cuda&quot;) возвращает CUDA-тензор, с которым продолжится цикл." data-why="Эта H2D входит в полное время, хотя вынесена из цикла."><span class="line-no" aria-hidden="true">28</span><span class="src">        result = result.to(&quot;cuda&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-29" data-what="Повторяем одну формулу." data-how="range(iterations) задаёт 20 шагов в проверенном запуске." data-why="Режимы должны выполнить одинаковое число шагов."><span class="line-no" aria-hidden="true">29</span><span class="src">    for _ in range(iterations):</span></span>
+<span class="source-line key" id="torch-roundtrip-line-30" data-what="Выбираем H2D внутри roundtrip." data-how="Условие проверяется на каждой итерации." data-why="Повторение копии связано с этим отступом, а не с размером ядра."><span class="line-no" aria-hidden="true">30</span><span class="src">        if mode == &quot;roundtrip&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-31" data-what="Загружаем текущий тензор roundtrip." data-how="Перед каждым вычислением result переходит с CPU на GPU." data-why="В измеренном NVTX-диапазоне ожидаем повторяющиеся H2D; число проверим по отчёту."><span class="line-no" aria-hidden="true">31</span><span class="src">            result = result.to(&quot;cuda&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-32" data-what="Выполняем умножение и сложение." data-how="Сначала result * 0.99, затем + 0.01; в eager CUDA-трассе сняты два отдельных ядра." data-why="Одна строка Python не означает одно CUDA-ядро."><span class="line-no" aria-hidden="true">32</span><span class="src">        result = result * 0.99 + 0.01</span></span>
+<span class="source-line key" id="torch-roundtrip-line-33" data-what="Выбираем возврат roundtrip." data-how="Условие находится в том же цикле после формулы." data-why="Следующий шаг снова начнётся с CPU-тензора."><span class="line-no" aria-hidden="true">33</span><span class="src">        if mode == &quot;roundtrip&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-34" data-what="Возвращаем промежуточный результат на CPU." data-how="to(&quot;cpu&quot;) переносит весь тензор после каждого шага roundtrip." data-why="На шкале между ядрами текущего шага и H2D следующего видна D2H — копия с GPU на CPU."><span class="line-no" aria-hidden="true">34</span><span class="src">            result = result.to(&quot;cpu&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-35" data-what="Выбираем итоговый возврат resident." data-how="Это условие стоит после цикла, а не внутри него." data-why="Все 20 шагов завершены до единственной D2H."><span class="line-no" aria-hidden="true">35</span><span class="src">    if mode == &quot;resident&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-36" data-what="Возвращаем итог resident на CPU." data-how="Копируется весь последний result." data-why="Сравнение не получает бесплатный результат, оставленный на GPU."><span class="line-no" aria-hidden="true">36</span><span class="src">        result = result.to(&quot;cpu&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-37" data-what="Отдаём CPU-результат." data-how="К этому месту любой из трёх режимов вернул тензор на CPU." data-why="Проверка может сравнить все элементы одинаковым способом."><span class="line-no" aria-hidden="true">37</span><span class="src">    return result</span></span>
+<span class="source-line" id="torch-roundtrip-line-38"><span class="line-no" aria-hidden="true">38</span><span class="src"></span></span>
+<span class="source-line" id="torch-roundtrip-line-39"><span class="line-no" aria-hidden="true">39</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-40" data-what="Объявляем точку входа." data-how="argv можно передать из теста; None означает аргументы процесса." data-why="Тесты проверяют тот же интерфейс, который используется в терминале."><span class="line-no" aria-hidden="true">40</span><span class="src">def main(argv=None):</span></span>
+<span class="source-line key" id="torch-roundtrip-line-41" data-what="Создаём описание CLI." data-how="ArgumentParser показывает цель сравнения в --help." data-why="Справка доступна до импорта PyTorch."><span class="line-no" aria-hidden="true">41</span><span class="src">    parser = argparse.ArgumentParser(description=&quot;Сравни передачу тензора CPU ↔ GPU в трёх режимах.&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-42" data-what="Добавляем выбор режима." data-how="choices ограничивает три имени; default выбирает cpu." data-why="Без явного запроса пример не требует GPU."><span class="line-no" aria-hidden="true">42</span><span class="src">    parser.add_argument(&quot;--mode&quot;, choices=(&quot;cpu&quot;, &quot;roundtrip&quot;, &quot;resident&quot;), default=&quot;cpu&quot;,</span></span>
+<span class="source-line key" id="torch-roundtrip-line-43" data-what="Поясняем аргумент режима." data-how="help попадает в справку argparse." data-why="Сразу видно, какой путь выбран по умолчанию."><span class="line-no" aria-hidden="true">43</span><span class="src">                        help=&quot;где выполнять вычисления (по умолчанию cpu)&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-44" data-what="Задаём размер входа." data-how="positive_int проверяет аргумент; default равен 1 048 576." data-why="При float32 полный тензор занимает 4 194 304 байта."><span class="line-no" aria-hidden="true">44</span><span class="src">    parser.add_argument(&quot;--size&quot;, type=positive_int, default=1_048_576,</span></span>
+<span class="source-line key" id="torch-roundtrip-line-45" data-what="Уточняем единицу размера." data-how="Справка называет элементы float32, не байты." data-why="Число элементов нельзя принять за объём каждой копии."><span class="line-no" aria-hidden="true">45</span><span class="src">                        help=&quot;число элементов float32 (по умолчанию 1048576)&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-46" data-what="Задаём число шагов." data-how="positive_int проверяет iterations; default равен 20." data-why="На GPU это 20 умножений и 20 сложений в снятой трассе."><span class="line-no" aria-hidden="true">46</span><span class="src">    parser.add_argument(&quot;--iterations&quot;, type=positive_int, default=20,</span></span>
+<span class="source-line key" id="torch-roundtrip-line-47" data-what="Поясняем число повторений." data-how="help показывает значение 20 по умолчанию." data-why="То же значение увидим в выводе обоих CUDA-запусков."><span class="line-no" aria-hidden="true">47</span><span class="src">                        help=&quot;число повторений операции (по умолчанию 20)&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-48" data-what="Добавляем флаг разметки." data-how="store_true делает --nvtx булевым переключателем." data-why="Обычные замеры идут без дополнительных NVTX push/pop."><span class="line-no" aria-hidden="true">48</span><span class="src">    parser.add_argument(&quot;--nvtx&quot;, action=&quot;store_true&quot;,</span></span>
+<span class="source-line key" id="torch-roundtrip-line-49" data-what="Поясняем назначение NVTX." data-how="Флаг отмечает измеряемый CUDA-участок." data-why="NVTX отмечает на шкале именованный интервал; по имени отделяем измерение от прогрева."><span class="line-no" aria-hidden="true">49</span><span class="src">                        help=&quot;отметить измеряемый CUDA-участок диапазоном NVTX&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-50" data-what="Разбираем аргументы." data-how="parse_args проверяет значения до импорта torch." data-why="Даже --help не требует загрузки тяжёлой библиотеки."><span class="line-no" aria-hidden="true">50</span><span class="src">    args = parser.parse_args(argv)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-51" data-what="Не разрешаем NVTX для CPU-режима." data-how="Сочетание --nvtx и --mode cpu проверяется отдельно." data-why="В этом примере именные интервалы предназначены для CUDA-трасс."><span class="line-no" aria-hidden="true">51</span><span class="src">    if args.nvtx and args.mode == &quot;cpu&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-52" data-what="Сообщаем о несовместимых аргументах." data-how="parser.error печатает сообщение и завершает CLI с ошибкой." data-why="Не появится ложный CPU-диапазон для анализа GPU."><span class="line-no" aria-hidden="true">52</span><span class="src">        parser.error(&quot;--nvtx предназначен для режимов CUDA&quot;)</span></span>
+<span class="source-line" id="torch-roundtrip-line-53"><span class="line-no" aria-hidden="true">53</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-54" data-what="Объясняем отложенный импорт." data-how="Разбор CLI уже завершён до попытки загрузить PyTorch." data-why="Ошибку окружения можно отличить от ошибки аргументов."><span class="line-no" aria-hidden="true">54</span><span class="src">    # Аргументы и --help работают без тяжёлого импорта PyTorch.</span></span>
+<span class="source-line key" id="torch-roundtrip-line-55" data-what="Начинаем загрузку зависимости." data-how="try отделяет отсутствие пакета от следующих вычислений." data-why="Виртуальное окружение может ещё не содержать PyTorch."><span class="line-no" aria-hidden="true">55</span><span class="src">    try:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-56" data-what="Загружаем PyTorch." data-how="Импорт выполняется один раз внутри main." data-why="Время импорта не входит в elapsed."><span class="line-no" aria-hidden="true">56</span><span class="src">        import torch</span></span>
+<span class="source-line key" id="torch-roundtrip-line-57" data-what="Перехватываем отсутствие PyTorch." data-how="ImportError ведёт к сообщению об установке." data-why="Программа не пытается продолжать без зависимости."><span class="line-no" aria-hidden="true">57</span><span class="src">    except ImportError:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-58" data-what="Направляем к инструкции установки." data-how="Сообщение отправляется в stderr, инструкция лежит в README из ZIP." data-why="Выбор CPU/CUDA-сборки относится к подготовке окружения."><span class="line-no" aria-hidden="true">58</span><span class="src">        print(&quot;PyTorch не установлен; смотри README.md.&quot;, file=sys.stderr)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-59" data-what="Возвращаем ошибку зависимости." data-how="Код 1 означает, что измерение не состоялось." data-why="Такой запуск нельзя внести в таблицу успешных результатов."><span class="line-no" aria-hidden="true">59</span><span class="src">        return 1</span></span>
+<span class="source-line key" id="torch-roundtrip-line-60" data-what="Проверяем GPU перед подготовкой входа." data-how="Для CUDA-режима is_available должен вернуть true." data-why="Не тратим время на прогрев заведомо недоступного устройства."><span class="line-no" aria-hidden="true">60</span><span class="src">    if args.mode != &quot;cpu&quot; and not torch.cuda.is_available():</span></span>
+<span class="source-line key" id="torch-roundtrip-line-61" data-what="Печатаем диагностику CUDA." data-how="Сообщение предлагает проверить PyTorch и GPU либо выбрать cpu." data-why="CPU-сборка PyTorch не становится CUDA-сборкой от наличия карты."><span class="line-no" aria-hidden="true">61</span><span class="src">        print(&quot;CUDA недоступна: выбери --mode cpu или проверь PyTorch и GPU&quot;, file=sys.stderr)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-62" data-what="Возвращаем ошибку CUDA." data-how="main завершится кодом 1 до измерения." data-why="Явно запрошенный GPU-режим не подменяется CPU."><span class="line-no" aria-hidden="true">62</span><span class="src">        return 1</span></span>
+<span class="source-line" id="torch-roundtrip-line-63"><span class="line-no" aria-hidden="true">63</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-64" data-what="Создаём одинаковый CPU-вход." data-how="linspace задаёт args.size значений от −1 до 1 в float32." data-why="Подготовка входа находится вне таймера для всех режимов."><span class="line-no" aria-hidden="true">64</span><span class="src">    source = torch.linspace(-1.0, 1.0, args.size, dtype=torch.float32)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-65" data-what="Отделяем прогрев от замера." data-how="Комментарий относится к следующему полному вызову calculate." data-why="Эти события будут в трассе, но не в measured_*."><span class="line-no" aria-hidden="true">65</span><span class="src">    # Прогрев не меняет исходный тензор и не входит в измерение.</span></span>
+<span class="source-line key" id="torch-roundtrip-line-66" data-what="Прогреваем выбранный режим." data-how="calculate выполняет все args.iterations на том же source." data-why="Инициализация CUDA и первый проход не должны определять обычный замер."><span class="line-no" aria-hidden="true">66</span><span class="src">    calculate(torch, source, args.iterations, args.mode)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-67" data-what="Выбираем синхронизацию после GPU-прогрева." data-how="CPU-режим не вызывает CUDA." data-why="Граница времени не захватит незавершённую CUDA-работу прогрева."><span class="line-no" aria-hidden="true">67</span><span class="src">    if args.mode != &quot;cpu&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-68" data-what="Дожидаемся конца прогрева." data-how="synchronize ждёт завершения CUDA-операций перед start." data-why="Ни время, ни measured_* не должны включить хвост прогрева."><span class="line-no" aria-hidden="true">68</span><span class="src">        torch.cuda.synchronize()</span></span>
+<span class="source-line" id="torch-roundtrip-line-69"><span class="line-no" aria-hidden="true">69</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-70" data-what="Запускаем часы полного вызова." data-how="perf_counter стоит до NVTX push и самого calculate." data-why="elapsed и длительность NVTX не обязаны совпасть до последней микросекунды."><span class="line-no" aria-hidden="true">70</span><span class="src">    start = time.perf_counter()</span></span>
+<span class="source-line key" id="torch-roundtrip-line-71" data-what="Проверяем, нужна ли метка." data-how="В обычных замерах args.nvtx ложен." data-why="Профильный запуск отдельно включает разметку."><span class="line-no" aria-hidden="true">71</span><span class="src">    if args.nvtx:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-72" data-what="Открываем именной интервал NVTX." data-how="Имя составляется как measured_roundtrip или measured_resident." data-why="По нему выделяем только измеряемый вызов, не всю трассу."><span class="line-no" aria-hidden="true">72</span><span class="src">        torch.cuda.nvtx.range_push(&quot;measured_&quot; + args.mode)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-73" data-what="Защищаем закрытие диапазона." data-how="Блок finally выполнится и при исключении из расчёта." data-why="NVTX push не должен остаться без соответствующего pop."><span class="line-no" aria-hidden="true">73</span><span class="src">    try:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-74" data-what="Выполняем измеряемый расчёт." data-how="Используем тот же вход и число шагов, что при прогреве." data-why="Копии из calculate входят в границы замера."><span class="line-no" aria-hidden="true">74</span><span class="src">        result = calculate(torch, source, args.iterations, args.mode)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-75" data-what="Выбираем завершающее ожидание CUDA." data-how="У CPU-режима GPU-операций нет." data-why="Асинхронный запуск ядра ещё не означает конец вычисления."><span class="line-no" aria-hidden="true">75</span><span class="src">        if args.mode != &quot;cpu&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-76" data-what="Дожидаемся CUDA перед концом замера." data-how="synchronize находится внутри try и NVTX-диапазона." data-why="Время включает завершение GPU-работы, а не только её постановку в очередь."><span class="line-no" aria-hidden="true">76</span><span class="src">            torch.cuda.synchronize()</span></span>
+<span class="source-line key" id="torch-roundtrip-line-77" data-what="Переходим к обязательной очистке разметки." data-how="finally исполняется после расчёта и синхронизации." data-why="Имя диапазона покрывает весь измеряемый CUDA-вызов."><span class="line-no" aria-hidden="true">77</span><span class="src">    finally:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-78" data-what="Проверяем, был ли push." data-how="Закрывать диапазон нужно только с --nvtx." data-why="Без флага обычный запуск не вызывает NVTX."><span class="line-no" aria-hidden="true">78</span><span class="src">        if args.nvtx:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-79" data-what="Закрываем измеряемый диапазон." data-how="range_pop завершает ранее открытый measured_*." data-why="Следующая CPU-сверка останется за пределами выделения."><span class="line-no" aria-hidden="true">79</span><span class="src">            torch.cuda.nvtx.range_pop()</span></span>
+<span class="source-line key" id="torch-roundtrip-line-80" data-what="Останавливаем часы." data-how="Разность perf_counter включает вызов и синхронизацию, а с --nvtx также push/pop." data-why="Время под профилировщиком не заменяет отдельный обычный замер."><span class="line-no" aria-hidden="true">80</span><span class="src">    elapsed = time.perf_counter() - start</span></span>
+<span class="source-line" id="torch-roundtrip-line-81"><span class="line-no" aria-hidden="true">81</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-82" data-what="Отделяем проверку от измерения." data-how="Эталон и печать идут после вычисления elapsed." data-why="В таблице нет времени повторного CPU-расчёта для сверки."><span class="line-no" aria-hidden="true">82</span><span class="src">    # Полная сверка и вывод не входят в измеряемый участок.</span></span>
+<span class="source-line key" id="torch-roundtrip-line-83" data-what="Строим CPU-эталон." data-how="calculate получает исходный source и те же iterations, но режим cpu." data-why="Сравниваем одинаковую последовательность формул по всему входу."><span class="line-no" aria-hidden="true">83</span><span class="src">    expected = calculate(torch, source, args.iterations, &quot;cpu&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-84" data-what="Сверяем все элементы result с CPU-эталоном expected." data-how="Для каждого элемента: abs(result - expected) &lt;= atol + rtol * abs(expected), где atol=1e-6, rtol=1e-5." data-why="atol — абсолютный допуск, полезный около нуля; rtol — относительный допуск, растущий с модулем эталона. PASS требует проверки всех элементов, а не побитового равенства."><span class="line-no" aria-hidden="true">84</span><span class="src">    passed = torch.allclose(result, expected, rtol=1e-5, atol=1e-6)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-85" data-what="Печатаем выбранный режим." data-how="Значение берётся из проверенных аргументов." data-why="По stdout различаем результаты трёх отдельных процессов."><span class="line-no" aria-hidden="true">85</span><span class="src">    print(f&quot;Режим: {args.mode}&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-86" data-what="Печатаем размер и тип." data-how="args.size сопровождается словами «элементов float32»." data-why="Размер в таблице должен совпасть у всех режимов."><span class="line-no" aria-hidden="true">86</span><span class="src">    print(f&quot;Размер: {args.size} элементов float32&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-87" data-what="Печатаем число шагов." data-how="Выводится args.iterations." data-why="Более короткую работу нельзя выдать за ускорение того же расчёта."><span class="line-no" aria-hidden="true">87</span><span class="src">    print(f&quot;Итерации: {args.iterations}&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-88" data-what="Выводим полное время в миллисекундах." data-how="Секунды elapsed умножаются на 1000 и округляются до трёх знаков." data-why="Эта строка сообщает wall time вызова, а не длительность GPU-ядер."><span class="line-no" aria-hidden="true">88</span><span class="src">    print(f&quot;Полное время: {elapsed * 1000:.3f} мс&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-89" data-what="Печатаем результат полной сверки." data-how="passed выбирает PASS или FAIL, допуски явно указаны." data-why="Сначала убеждаемся в корректности, затем сравниваем времена."><span class="line-no" aria-hidden="true">89</span><span class="src">    print(f&quot;Полная сверка с CPU: {&#x27;PASS&#x27; if passed else &#x27;FAIL&#x27;} (rtol=1e-5, atol=1e-6)&quot;)</span></span>
+<span class="source-line key" id="torch-roundtrip-line-90" data-what="Возвращаем результат проверки процессу." data-how="Успех даёт 0, несовпадение — 1." data-why="Автоматическая проверка не должна полагаться только на текст stdout."><span class="line-no" aria-hidden="true">90</span><span class="src">    return 0 if passed else 1</span></span>
+<span class="source-line" id="torch-roundtrip-line-91"><span class="line-no" aria-hidden="true">91</span><span class="src"></span></span>
+<span class="source-line" id="torch-roundtrip-line-92"><span class="line-no" aria-hidden="true">92</span><span class="src"></span></span>
+<span class="source-line key" id="torch-roundtrip-line-93" data-what="Отличаем запуск файла от импорта." data-how="main вызывается только при __name__ == &quot;__main__&quot;." data-why="Тесты могут импортировать функции без запуска измерения."><span class="line-no" aria-hidden="true">93</span><span class="src">if __name__ == &quot;__main__&quot;:</span></span>
+<span class="source-line key" id="torch-roundtrip-line-94" data-what="Передаём код завершения оболочке." data-how="sys.exit получает результат main." data-why="Ошибка проверки или окружения сохраняется в статусе команды."><span class="line-no" aria-hidden="true">94</span><span class="src">    sys.exit(main())</span></span></code></pre></figure></div></section>
+<figure class="system-order" id="figure-system-order"><figcaption><strong>Три пути одного тензора, без масштаба времени.</strong> Во всех режимах вход и результат находятся на CPU; меняется место расчёта и число передач.</figcaption>
+<dl><dt>cpu</dt><dd><code>CPU: (× 0.99 → + 0.01) × 20</code><br>Передач на GPU нет.</dd><dt>roundtrip</dt><dd><code>(H2D → × 0.99 → + 0.01 → D2H) × 20</code><br>H2D — CPU → GPU, D2H — GPU → CPU. Копируем на каждом шаге.</dd><dt>resident</dt><dd><code>H2D → (× 0.99 → + 0.01) × 20 → D2H</code><br>Тензор остаётся на GPU между шагами.</dd></dl></figure>
+<section class="run system-section" id="run" aria-labelledby="run-title"><h2 id="run-title">Сначала сверим полный вызов</h2>
+<p>Команды запускаем рядом с <code>example.py</code>. Для сравнения оставим один CPU-поток и начнём с режима без GPU:</p>
+<pre class="l04-command"><code>export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python example.py --mode cpu --size 1048576 --iterations 20</code></pre>
+<p>Вывод приложения, первый обычный CPU-запуск:</p>
+<pre class="l04-stdout"><code>Режим: cpu
+Размер: 1048576 элементов float32
+Итерации: 20
+Полное время: 27.722 мс
+Полная сверка с CPU: PASS (rtol=1e-5, atol=1e-6)</code></pre>
+<p>В строке <code>PASS</code> — сверка каждого элемента. В <a href="#torch-roundtrip-line-84"><code>allclose</code></a> допустимая разница складывается из <code>atol</code> (фиксированная часть, в том числе около нуля) и <code>rtol × |эталон|</code> (часть, зависящая от величины числа).</p>
+<p>Теперь тот же вход и те же 20 шагов на GPU. Пока не запускаем профилировщик:</p>
+<pre class="l04-command"><code>python example.py --mode roundtrip --size 1048576 --iterations 20</code></pre>
+<p>Вывод приложения, первый обычный <code>roundtrip</code>-запуск:</p>
+<pre class="l04-stdout"><code>Режим: roundtrip
+Размер: 1048576 элементов float32
+Итерации: 20
+Полное время: 39.349 мс
+Полная сверка с CPU: PASS (rtol=1e-5, atol=1e-6)</code></pre>
+<p>PASS есть в обоих случаях, но 39.349 мс больше 27.722 мс. Посмотрим на <a href="#torch-roundtrip-line-88">строку 88</a>: здесь напечатано время всего вызова. В него входят нужные копии, Python/PyTorch и завершающее ожидание CUDA. Создание входа, прогрев и сверка находятся снаружи — найдём их на <a href="#torch-roundtrip-line-64">строках 64–68</a> и <a href="#torch-roundtrip-line-82">82–89</a>. Пока мы не знаем, сколько из этих миллисекунд заняла арифметика.</p>
+<p>Проверим третий путь, не меняя размер и число шагов:</p>
+<pre class="l04-command"><code>python example.py --mode resident --size 1048576 --iterations 20</code></pre>
+<p>Вывод приложения, первый обычный <code>resident</code>-запуск:</p>
+<pre class="l04-stdout"><code>Режим: resident
+Размер: 1048576 элементов float32
+Итерации: 20
+Полное время: 4.167 мс
+Полная сверка с CPU: PASS (rtol=1e-5, atol=1e-6)</code></pre>
+<p>Получаем 4.167 мс и снова PASS. Повторим последовательность <code>cpu → roundtrip → resident</code> ещё два раза, каждый раз отдельными командами. Программа сама прогревает выбранный режим перед замером:</p>
+<p class="system-scroll-note">Таблицу можно прокрутить вправо ↔</p><div class="system-table" role="region" aria-labelledby="timings-caption" tabindex="0"><table id="timings"><caption id="timings-caption">Девять обычных запусков, без профилировщика и --nvtx</caption><thead><tr id="timings-header"><th scope="col">Режим</th><th scope="col">Запуск 1, мс</th><th scope="col">Запуск 2, мс</th><th scope="col">Запуск 3, мс</th><th scope="col">Медиана, мс</th><th scope="col">Полная сверка</th></tr></thead><tbody><tr id="timings-row-1"><th scope="row"><code>cpu</code></th><td>27.722</td><td>34.003</td><td>26.900</td><td>27.722</td><td>PASS × 3</td></tr><tr id="timings-row-2"><th scope="row"><code>roundtrip</code></th><td>39.349</td><td>36.359</td><td>39.481</td><td>39.349</td><td>PASS × 3</td></tr><tr id="timings-row-3"><th scope="row"><code>resident</code></th><td>4.167</td><td>4.592</td><td>4.191</td><td>4.191</td><td>PASS × 3</td></tr></tbody></table></div>
+<p>Медиана <code>resident</code> — 4.191 мс, а 4.167 мс выше — первый запуск, не агрегат. Все девять проверок дали PASS. На Quadro RTX 6000 с одним CPU-потоком получаем порядок <code>resident → cpu → roundtrip</code>; на другом входе или при другой нагрузке он может измениться. Сохраним весь ряд своих времён, а не только минимум. <a href="evidence/unprofiled.tsv">Девять измерений в TSV</a>.</p>
+</section>
+
+<section class="system-section" id="capture" aria-labelledby="capture-title"><h2 id="capture-title">Поставим границы на временной шкале</h2>
+<p>NVTX — разметка именованных интервалов на временной шкале. Вернёмся к <a href="#torch-roundtrip-line-72">строке 72</a>. С флагом <code>--nvtx</code> программа открывает диапазон <code>measured_roundtrip</code> или <code>measured_resident</code>, а закрывает его после синхронизации на <a href="#torch-roundtrip-line-79">строке 79</a>. Именно этот участок нужно выделить: прогрев выше тоже оставит копии и ядра в отчёте.</p>
+<p>Снимем два отчёта из той же папки с <code>example.py</code>. Команды сохранят <code>roundtrip.nsys-rep</code> и <code>resident.nsys-rep</code>; если имена заняты, выберем новые:</p>
+<pre class="l04-command"><code>nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o roundtrip python example.py --mode roundtrip --size 1048576 --iterations 20 --nvtx
+nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o resident python example.py --mode resident --size 1048576 --iterations 20 --nvtx</code></pre>
+<p>Под профилировщиком приложение тоже печатает время и результат сверки:</p>
+<div class="system-output-pair"><section aria-labelledby="profile-roundtrip-title"><h3 id="profile-roundtrip-title">roundtrip</h3><pre class="l04-stdout"><code>Режим: roundtrip
+Размер: 1048576 элементов float32
+Итерации: 20
+Полное время: 38.613 мс
+Полная сверка с CPU: PASS (rtol=1e-5, atol=1e-6)</code></pre></section><section aria-labelledby="profile-resident-title"><h3 id="profile-resident-title">resident</h3><pre class="l04-stdout"><code>Режим: resident
+Размер: 1048576 элементов float32
+Итерации: 20
+Полное время: 5.479 мс
+Полная сверка с CPU: PASS (rtol=1e-5, atol=1e-6)</code></pre></section></div>
+<p>38.613 и 5.479 мс не подставляем вместо обычных медиан: трассировка и NVTX добавляют накладные расходы. Границы <code>perf_counter</code> ещё и охватывают push/pop, поэтому напечатанное время немного отличается от длины NVTX-диапазона.</p>
+<h3 id="open-ui">Откроем отчёт и выделим измерение</h3>
+<p>В <strong>NVIDIA Nsight Systems</strong> выберем <strong>File → Open</strong> и откроем <code>roundtrip.nsys-rep</code>. Если трасса записана на кластере, сначала перенесём отчёт на машину с интерфейсом Nsight Systems.</p>
+<ol><li>На дорожке <strong>NVTX</strong> найдём <code>measured_roundtrip</code>, выделим его границы и приблизим участок. Прогрев оставим за выделением.</li><li>Развернём <strong>CUDA API</strong> на CPU-потоке с этим диапазоном и GPU-дорожки <strong>H2D / Kernels / D2H</strong>. Найдём первую входную копию, два ядра и выходную копию.</li><li>Откроем <code>resident.nsys-rep</code> и выделим <code>measured_resident</code>. Проверим, что между парами ядер больше нет копий. Ниже сравним первую итерацию и число операций за весь диапазон.</li></ol>
+<h3 id="first-iteration">Первая итерация: копии или вычисление?</h3>
+<p>Начнём с одного вопроса: <strong>где на GPU проходит больше времени — в копиях или в двух ядрах?</strong> H2D (Host-to-Device) — копия CPU → GPU, D2H (Device-to-Host) — GPU → CPU. Верхняя дорожка показывает время внутри вызовов CUDA API, не загрузку CPU; нижняя — выполнение операций на GPU. Совпадение по горизонтали означает, что события идут одновременно, а не одно после другого.</p>
+<figure class="system-timeline" aria-labelledby="first-iteration-caption">
+<p class="timeline-origin">Один ноль для обеих дорожек: начало <code>measured_roundtrip</code>. Время — в миллисекундах.</p>
+<ul class="timeline-legend" aria-label="Обозначения дорожек"><li><span class="timeline-key timeline-key-api" aria-hidden="true"></span> CPU / API — время внутри вызова</li><li><span class="timeline-key timeline-key-gpu" aria-hidden="true"></span> GPU — копия или ядро</li></ul>
+<p class="timeline-scroll-note" id="timeline-scroll-note">По отрезку или его подписи можно перейти к точным числам в таблице.</p>
+<div class="timeline-scroll" role="region" aria-label="Общая шкала первой итерации roundtrip" aria-describedby="timeline-scroll-note" tabindex="0">
+<svg class="timeline-wide" data-x-origin="140" data-ns-px="0.00035" id="first-iteration-plot" viewBox="0 0 960 270" data-origin="measured_roundtrip" aria-labelledby="timeline-title timeline-desc">
+<title id="timeline-title">Первая итерация roundtrip: CPU/API и GPU на общей временной шкале</title>
+<desc id="timeline-desc">Ноль — начало measured_roundtrip. Положение и длина каждого отрезка рассчитаны по опубликованным событиям. H2D на CPU и GPU перекрываются, но не совпадают. D2H на GPU целиком проходит внутри своего API-вызова. Умножение и сложение показаны в том же масштабе, без увеличения.</desc>
+<defs><pattern id="timeline-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V6"/></pattern></defs>
+<path class="timeline-grid" d="M140 36V200"/><text class="timeline-tick" x="140" y="25" text-anchor="middle">0</text>
+<path class="timeline-grid" d="M315 36V200"/><text class="timeline-tick" x="315" y="25" text-anchor="middle">0,5</text>
+<path class="timeline-grid" d="M490 36V200"/><text class="timeline-tick" x="490" y="25" text-anchor="middle">1</text>
+<path class="timeline-grid" d="M665 36V200"/><text class="timeline-tick" x="665" y="25" text-anchor="middle">1,5</text>
+<path class="timeline-grid" d="M840 36V200"/><text class="timeline-tick" x="840" y="25" text-anchor="middle">2</text>
+<path class="timeline-grid" d="M910 36V200"/><text class="timeline-tick" x="910" y="25" text-anchor="middle">2,2</text>
+<path class="timeline-axis" d="M140 36H910"/>
+<text class="timeline-lane" x="12" y="103">CPU / API</text>
+<text class="timeline-lane" x="12" y="183">GPU</text>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-1" aria-label="CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс, конец 966467 нс"><title>CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс, конец 966467 нс</title>
+<rect class="timeline-hit" x="153.931050" y="90" width="324.332400" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1156" data-lane="CPU/API" data-start-ns="39803" data-duration-ns="926664" x="153.931050" y="90" width="324.332400" height="16" rx="1"/>
+<rect class="timeline-texture" x="153.931050" y="90" width="324.332400" height="16"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-1" aria-label="CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс, конец 966467 нс"><title>CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс, конец 966467 нс</title>
+<rect class="timeline-label-hit" x="160.931050" y="63.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="165.931050" y="81">H2D</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-1" aria-label="GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс, конец 1051283 нс"><title>GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс, конец 1051283 нс</title>
+<rect class="timeline-hit" x="234.650150" y="170" width="273.298900" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1156" data-lane="GPU" data-start-ns="270429" data-duration-ns="780854" x="234.650150" y="170" width="273.298900" height="16" rx="1"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-1" aria-label="GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс, конец 1051283 нс"><title>GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс, конец 1051283 нс</title>
+<rect class="timeline-label-hit" x="241.650150" y="143.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="246.650150" y="161">H2D</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-2" aria-label="CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс, конец 1104256 нс"><title>CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс, конец 1104256 нс</title>
+<rect class="timeline-hit" x="520.848650" y="90" width="5.640950" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1167" data-lane="CPU/API" data-start-ns="1088139" data-duration-ns="16117" x="520.848650" y="90" width="5.640950" height="16" rx="1"/>
+<rect class="timeline-texture" x="520.848650" y="90" width="5.640950" height="16"/>
+
+</a>
+<path class="timeline-leader" d="M523.669125 90L385 68"/>
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-2" aria-label="CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс, конец 1104256 нс"><title>CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс, конец 1104256 нс</title>
+<rect class="timeline-label-hit" x="345.000000" y="36.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="350" y="63" text-anchor="start">× 0.99 · запуск</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-2" aria-label="GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс, конец 1113682 нс"><title>GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс, конец 1113682 нс</title>
+<rect class="timeline-hit" x="526.103900" y="170" width="3.684800" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1167" data-lane="GPU" data-start-ns="1103154" data-duration-ns="10528" x="526.103900" y="170" width="3.684800" height="16" rx="1"/>
+
+</a>
+<path class="timeline-leader" d="M527.946300 186L385 220"/>
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-2" aria-label="GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс, конец 1113682 нс"><title>GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс, конец 1113682 нс</title>
+<rect class="timeline-label-hit" x="345.000000" y="210.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="350" y="237" text-anchor="start">× 0.99 · ядро</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-3" aria-label="CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс, конец 1129234 нс"><title>CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс, конец 1129234 нс</title>
+<rect class="timeline-hit" x="532.326900" y="90" width="2.905000" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1178" data-lane="CPU/API" data-start-ns="1120934" data-duration-ns="8300" x="532.326900" y="90" width="2.905000" height="16" rx="1"/>
+<rect class="timeline-texture" x="532.326900" y="90" width="2.905000" height="16"/>
+
+</a>
+<path class="timeline-leader" d="M533.779400 90L640 68"/>
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-3" aria-label="CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс, конец 1129234 нс"><title>CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс, конец 1129234 нс</title>
+<rect class="timeline-label-hit" x="600.000000" y="36.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="605" y="63" text-anchor="start">+ 0.01 · запуск</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-3" aria-label="GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс, конец 1138642 нс"><title>GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс, конец 1138642 нс</title>
+<rect class="timeline-hit" x="535.478300" y="170" width="3.046400" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1178" data-lane="GPU" data-start-ns="1129938" data-duration-ns="8704" x="535.478300" y="170" width="3.046400" height="16" rx="1"/>
+
+</a>
+<path class="timeline-leader" d="M537.001500 186L640 220"/>
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-3" aria-label="GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс, конец 1138642 нс"><title>GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс, конец 1138642 нс</title>
+<rect class="timeline-label-hit" x="600.000000" y="210.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="605" y="237" text-anchor="start">+ 0.01 · ядро</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-4" aria-label="CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс, конец 2167075 нс"><title>CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс, конец 2167075 нс</title>
+<rect class="timeline-hit" x="542.127250" y="90" width="356.349000" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1188" data-lane="CPU/API" data-start-ns="1148935" data-duration-ns="1018140" x="542.127250" y="90" width="356.349000" height="16" rx="1"/>
+<rect class="timeline-texture" x="542.127250" y="90" width="356.349000" height="16"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-4" aria-label="CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс, конец 2167075 нс"><title>CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс, конец 2167075 нс</title>
+<rect class="timeline-label-hit" x="549.127250" y="63.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="554.127250" y="81">D2H</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-4" aria-label="GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс, конец 1781129 нс"><title>GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс, конец 1781129 нс</title>
+<rect class="timeline-hit" x="545.983550" y="170" width="217.411600" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1188" data-lane="GPU" data-start-ns="1159953" data-duration-ns="621176" x="545.983550" y="170" width="217.411600" height="16" rx="1"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-4" aria-label="GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс, конец 1781129 нс"><title>GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс, конец 1781129 нс</title>
+<rect class="timeline-label-hit" x="552.983550" y="143.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="557.983550" y="161">D2H</text></a>
+<text class="timeline-annotation" x="205" y="141">H2D: API и копия перекрываются</text>
+<text class="timeline-annotation" x="570" y="141">D2H: копия идёт внутри API</text>
+</svg>
+<svg class="timeline-compact" id="first-iteration-compact" viewBox="0 0 350 330" data-origin="measured_roundtrip" data-x-origin="10" data-ns-px="0.00015" aria-labelledby="timeline-compact-title timeline-compact-desc">
+<title id="timeline-compact-title">Первая итерация roundtrip: общий масштаб CPU/API и GPU</title>
+<desc id="timeline-compact-desc">Ноль — начало measured_roundtrip. H2D на CPU и GPU перекрываются, но не совпадают; GPU-копия D2H проходит внутри своего API-вызова. Короткие ядра показаны без увеличения. Событие ведёт к своей строке в таблице.</desc>
+<defs><pattern id="timeline-hatch-compact" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0V6"/></pattern></defs>
+<path class="timeline-grid" d="M10 30V214"/><text class="timeline-tick" x="10" y="20" text-anchor="start">0</text>
+<path class="timeline-grid" d="M85 30V214"/><text class="timeline-tick" x="85" y="20" text-anchor="middle">0,5</text>
+<path class="timeline-grid" d="M160 30V214"/><text class="timeline-tick" x="160" y="20" text-anchor="middle">1</text>
+<path class="timeline-grid" d="M235 30V214"/><text class="timeline-tick" x="235" y="20" text-anchor="middle">1,5</text>
+<path class="timeline-grid" d="M340 30V214"/><text class="timeline-tick" x="340" y="20" text-anchor="end">2,2</text>
+<path class="timeline-axis" d="M10 30H340"/>
+<text class="timeline-lane" x="10" y="62">CPU / API</text>
+<text class="timeline-lane" x="10" y="163">GPU</text>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-1" aria-label="CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс"><title>CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс</title>
+<rect class="timeline-hit" x="15.970450" y="88" width="138.999600" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1156" data-lane="CPU/API" data-start-ns="39803" data-duration-ns="926664" x="15.970450" y="88" width="138.999600" height="16" rx="0.5"/>
+<rect class="timeline-texture" x="15.970450" y="88" width="138.999600" height="16"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-1" aria-label="CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс"><title>CPU/API: H2D, correlation ID 1156; начало 39803 нс, длительность 926664 нс</title>
+<rect class="timeline-label-hit" x="14.970450" y="64.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="19.970450" y="82">H2D</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-1" aria-label="GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс"><title>GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс</title>
+<rect class="timeline-hit" x="50.564350" y="190" width="117.128100" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1156" data-lane="GPU" data-start-ns="270429" data-duration-ns="780854" x="50.564350" y="190" width="117.128100" height="16" rx="0.5"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-1" aria-label="GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс"><title>GPU: H2D, correlation ID 1156; начало 270429 нс, длительность 780854 нс</title>
+<rect class="timeline-label-hit" x="49.564350" y="166.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="54.564350" y="184">H2D</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-2" aria-label="CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс"><title>CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс</title>
+<rect class="timeline-hit" x="173.220850" y="88" width="2.417550" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1167" data-lane="CPU/API" data-start-ns="1088139" data-duration-ns="16117" x="173.220850" y="88" width="2.417550" height="16" rx="0.5"/>
+<rect class="timeline-texture" x="173.220850" y="88" width="2.417550" height="16"/>
+
+</a>
+<path class="timeline-leader" d="M174.429625 104L93 125"/>
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-2" aria-label="CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс"><title>CPU/API: × 0.99, correlation ID 1167; начало 1088139 нс, длительность 16117 нс</title>
+<rect class="timeline-label-hit" x="30.000000" y="114.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="35" y="141">× 0.99 · запуск</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-2" aria-label="GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс"><title>GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс</title>
+<rect class="timeline-hit" x="175.473100" y="190" width="1.579200" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1167" data-lane="GPU" data-start-ns="1103154" data-duration-ns="10528" x="175.473100" y="190" width="1.579200" height="16" rx="0.5"/>
+
+</a>
+<path class="timeline-leader" d="M176.262700 206L93 227"/>
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-2" aria-label="GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс"><title>GPU: × 0.99, correlation ID 1167; начало 1103154 нс, длительность 10528 нс</title>
+<rect class="timeline-label-hit" x="30.000000" y="216.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="35" y="243">× 0.99 · ядро</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-3" aria-label="CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс"><title>CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс</title>
+<rect class="timeline-hit" x="178.140100" y="88" width="1.245000" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1178" data-lane="CPU/API" data-start-ns="1120934" data-duration-ns="8300" x="178.140100" y="88" width="1.245000" height="16" rx="0.5"/>
+<rect class="timeline-texture" x="178.140100" y="88" width="1.245000" height="16"/>
+
+</a>
+<path class="timeline-leader" d="M178.762600 104L260 125"/>
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-3" aria-label="CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс"><title>CPU/API: + 0.01, correlation ID 1178; начало 1120934 нс, длительность 8300 нс</title>
+<rect class="timeline-label-hit" x="197.000000" y="114.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="202" y="141">+ 0.01 · запуск</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-3" aria-label="GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс"><title>GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс</title>
+<rect class="timeline-hit" x="179.490700" y="190" width="1.305600" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1178" data-lane="GPU" data-start-ns="1129938" data-duration-ns="8704" x="179.490700" y="190" width="1.305600" height="16" rx="0.5"/>
+
+</a>
+<path class="timeline-leader" d="M180.143500 206L260 227"/>
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-3" aria-label="GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс"><title>GPU: + 0.01, correlation ID 1178; начало 1129938 нс, длительность 8704 нс</title>
+<rect class="timeline-label-hit" x="197.000000" y="216.000000" width="150" height="44" rx="3"/>
+<text class="timeline-label" x="202" y="243">+ 0.01 · ядро</text></a>
+<a class="timeline-event timeline-api" href="index.html#events-roundtrip-row-4" aria-label="CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс"><title>CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс</title>
+<rect class="timeline-hit" x="182.340250" y="88" width="152.721000" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1188" data-lane="CPU/API" data-start-ns="1148935" data-duration-ns="1018140" x="182.340250" y="88" width="152.721000" height="16" rx="0.5"/>
+<rect class="timeline-texture" x="182.340250" y="88" width="152.721000" height="16"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-api" href="index.html#events-roundtrip-row-4" aria-label="CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс"><title>CPU/API: D2H, correlation ID 1188; начало 1148935 нс, длительность 1018140 нс</title>
+<rect class="timeline-label-hit" x="181.340250" y="64.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="186.340250" y="82">D2H</text></a>
+<a class="timeline-event timeline-gpu" href="index.html#events-roundtrip-row-4" aria-label="GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс"><title>GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс</title>
+<rect class="timeline-hit" x="183.992950" y="190" width="93.176400" height="16"/>
+<rect class="timeline-mark" data-correlation-id="1188" data-lane="GPU" data-start-ns="1159953" data-duration-ns="621176" x="183.992950" y="190" width="93.176400" height="16" rx="0.5"/>
+
+</a>
+
+<a class="timeline-event timeline-label-link timeline-gpu" href="index.html#events-roundtrip-row-4" aria-label="GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс"><title>GPU: D2H, correlation ID 1188; начало 1159953 нс, длительность 621176 нс</title>
+<rect class="timeline-label-hit" x="182.992950" y="166.000000" width="52" height="24" rx="3"/>
+<text class="timeline-label" x="187.992950" y="184">D2H</text></a>
+<text class="timeline-annotation" x="10" y="282">H2D: API и копия перекрываются</text>
+<text class="timeline-annotation" x="10" y="307">D2H: копия идёт внутри API</text>
+</svg>
+</div>
+<figcaption id="first-iteration-caption"><strong>Четыре операции первой итерации и их API-вызовы.</strong> Общий масштаб сохранён по <a href="evidence/roundtrip-sample.tsv">таблице событий</a>; короткие ядра не увеличены, поэтому их подписи вынесены наружу. Это часть трассы, не вся работа процесса; пустое место не доказывает простой CPU. <a href="#events-roundtrip">Точные начала и длительности в наносекундах</a>.</figcaption>
+</figure>
+<p>На GPU входная копия занимает около 0.781 мс, выходная — 0.621 мс, а два ядра вместе — около 0.019 мс. В этой итерации время GPU уходит прежде всего на передачи. Вернёмся к <a href="#torch-roundtrip-line-31">строке 31</a> и <a href="#torch-roundtrip-line-34">строке 34</a>: обе копии стоят внутри цикла и повторятся на следующем шаге.</p>
+<p>Обратим внимание на верхнюю дорожку: H2D начинается на GPU ещё до возврата её API-вызова, но заканчивается позже него. У D2H вся копия проходит во время API-вызова. Поэтому <strong>время CPU/API нельзя прибавить к времени GPU</strong>: общие участки будут посчитаны дважды. Длина отрезка API — время внутри вызова, не обязательно активная работа CPU.</p>
+</section>
+
+<section class="system-section" id="compare" aria-labelledby="compare-title"><h2 id="compare-title">Что изменилось за 20 итераций?</h2>
+<p>Теперь возьмём всё выделение <code>measured_*</code> и посчитаем H2D, ядра и D2H. Не включаем прогрев до диапазона и сверку после него.</p>
+<p>У <code>roundtrip</code> получилось <strong>20 H2D / 40 ядер / 20 D2H</strong>, у <code>resident</code> — <strong>1 / 40 / 1</strong>. Арифметики не стало меньше: суммарно ядра заняли 0.396861 мс у <code>roundtrip</code> и 0.369308 мс у <code>resident</code>. Суммы времени копий уменьшились — сверим их в таблице. Это <em>суммы длительностей GPU-событий</em>, не полное время вызова.</p>
+<p class="system-scroll-note">Таблицу можно прокрутить вправо ↔</p><div class="system-table" role="region" aria-labelledby="gpu-summary-caption" tabindex="0"><table id="gpu-summary"><caption id="gpu-summary-caption">Только события выбранных measured_*; умножение и сложение посчитаны по полным именам ядер</caption><thead><tr id="gpu-summary-header"><th scope="col">GPU-операция</th><th scope="col">roundtrip: число</th><th scope="col">Σ длительностей, мс</th><th scope="col">resident: число</th><th scope="col">Σ длительностей, мс</th></tr></thead><tbody><tr id="gpu-summary-row-1"><th scope="row">H2D</th><td>20</td><td>15.344850</td><td>1</td><td>0.896883</td></tr><tr id="gpu-summary-row-2"><th scope="row">Умножение × 0.99</th><td>20</td><td>0.213663</td><td>20</td><td>0.185757</td></tr><tr id="gpu-summary-row-3"><th scope="row">Сложение + 0.01</th><td>20</td><td>0.183198</td><td>20</td><td>0.183551</td></tr><tr id="gpu-summary-row-4"><th scope="row">D2H</th><td>20</td><td>10.345812</td><td>1</td><td>1.605706</td></tr></tbody></table></div>
+
+<p>Полный тензор — 4 194 304 байта (4 МиБ). <code>roundtrip</code> передал по 83 886 080 байт (80 МиБ) <em>в каждом направлении</em>; <code>resident</code> — по 4 194 304 байта (4 МиБ). В столбце <code>Bytes</code> для каждой копии видим объём только в её направлении. Байты здесь описывают передачи CPU ↔ GPU, а не DRAM-трафик ядер.</p>
+
+<p>Теперь вернёмся от счётчиков к отступам. H2D и D2H в <a href="#torch-roundtrip-line-30">строках 30–34</a> стоят внутри цикла; в <a href="#torch-roundtrip-line-27">27–28</a> и <a href="#torch-roundtrip-line-35">35–36</a> — снаружи. Копии вне цикла убирают 19 передач в каждом направлении, сохраняя все 40 ядер. Если после этого основное время занимает уже ядро, перейдём к <a href="../compute/index.html">Nsight Compute</a>: он поможет разобрать работу внутри ядра.</p>
+</section>
+
+<section class="system-section" id="verification" aria-labelledby="verification-title"><h2 id="verification-title">Точные события и проверка из CLI</h2>
+<details class="system-details"><summary>Открыть таблицы событий и команды CLI</summary>
+<p>Сопоставим вызов на CPU и операцию на GPU по <code>correlation ID</code>. Для копий ищем <code>cudaMemcpyAsync</code>, для запуска ядра — <code>cudaLaunchKernel</code>. В таблицах рядом стоят CPU/API и GPU: начало относительно NVTX, после «+» — длительность, всё в <strong>наносекундах</strong>. Конец равен их сумме.</p>
+<p class="system-scroll-note">Таблицу можно прокрутить вправо ↔</p><div class="system-table" role="region" aria-labelledby="events-roundtrip-caption" tabindex="0"><table id="events-roundtrip"><caption id="events-roundtrip-caption">roundtrip: события относительно начала measured_roundtrip</caption><thead><tr id="events-roundtrip-header"><th scope="col">GPU-операция</th><th scope="col">correlation ID</th><th scope="col">CPU/API: начало<br>+ длительность, нс</th><th scope="col">GPU: начало<br>+ длительность, нс</th><th scope="col">Байт</th></tr></thead><tbody><tr id="events-roundtrip-row-1"><th scope="row">H2D</th><td>1156</td><td>39803<br>+ 926664</td><td>270429<br>+ 780854</td><td>4194304</td></tr><tr id="events-roundtrip-row-2"><th scope="row">× 0.99 · шаг 1</th><td>1167</td><td>1088139<br>+ 16117</td><td>1103154<br>+ 10528</td><td>—</td></tr><tr id="events-roundtrip-row-3"><th scope="row">+ 0.01 · шаг 1</th><td>1178</td><td>1120934<br>+ 8300</td><td>1129938<br>+ 8704</td><td>—</td></tr><tr id="events-roundtrip-row-4"><th scope="row">D2H</th><td>1188</td><td>1148935<br>+ 1018140</td><td>1159953<br>+ 621176</td><td>4194304</td></tr><tr id="events-roundtrip-row-5"><th scope="row">H2D</th><td>1206</td><td>2206381<br>+ 887736</td><td>2434880<br>+ 745590</td><td>4194304</td></tr><tr id="events-roundtrip-row-6"><th scope="row">× 0.99 · шаг 2</th><td>1217</td><td>3207551<br>+ 12150</td><td>3219573<br>+ 10688</td><td>—</td></tr><tr id="events-roundtrip-row-7"><th scope="row">+ 0.01 · шаг 2</th><td>1228</td><td>3231212<br>+ 5749</td><td>3238197<br>+ 9504</td><td>—</td></tr><tr id="events-roundtrip-row-8"><th scope="row">D2H</th><td>1238</td><td>3251185<br>+ 880465</td><td>3259989<br>+ 571032</td><td>4194304</td></tr></tbody></table></div>
+<p>Найдём H2D с ID <strong>1156</strong> на обеих дорожках. Этот номер связывает вызов, которым мы поставили копию, с её выполнением на GPU. Начала разные: API начался в 39 803 нс, копия GPU — в 270 429 нс. API длился 926 664 нс, а копия — 780 854 нс. Интервалы пересекаются, но не совпадают. Дальше у ID <strong>1167</strong> идёт умножение (10 528 нс), у <strong>1178</strong> — сложение (8 704 нс), затем D2H <strong>1188</strong>. Возврат на CPU соответствует <a href="#torch-roundtrip-line-34">строке 34</a>; H2D <strong>1206</strong> открывает следующую итерацию <a href="#torch-roundtrip-line-31">на строке 31</a>.</p>
+<p class="system-scroll-note">Таблицу можно прокрутить вправо ↔</p><div class="system-table" role="region" aria-labelledby="events-resident-caption" tabindex="0"><table id="events-resident"><caption id="events-resident-caption">resident: события относительно начала measured_resident</caption><thead><tr id="events-resident-header"><th scope="col">GPU-операция</th><th scope="col">correlation ID</th><th scope="col">CPU/API: начало<br>+ длительность, нс</th><th scope="col">GPU: начало<br>+ длительность, нс</th><th scope="col">Байт</th></tr></thead><tbody><tr id="events-resident-row-1"><th scope="row">H2D</th><td>624</td><td>80144<br>+ 1112695</td><td>374275<br>+ 896883</td><td>4194304</td></tr><tr id="events-resident-row-2"><th scope="row">× 0.99 · шаг 1</th><td>635</td><td>1364845<br>+ 37513</td><td>1395573<br>+ 10688</td><td>—</td></tr><tr id="events-resident-row-3"><th scope="row">+ 0.01 · шаг 1</th><td>646</td><td>1431960<br>+ 11206</td><td>1443220<br>+ 9216</td><td>—</td></tr><tr id="events-resident-row-4"><th scope="row">× 0.99 · шаг 2</th><td>657</td><td>1460957<br>+ 7632</td><td>1469108<br>+ 9408</td><td>—</td></tr><tr id="events-resident-row-5"><th scope="row">+ 0.01 · шаг 2</th><td>668</td><td>1480489<br>+ 6637</td><td>1488051<br>+ 9696</td><td>—</td></tr><tr id="events-resident-row-6"><th scope="row">Пропуск</th><td>—</td><td>Остальные API не показаны</td><td>Ядра 5–40 не показаны</td><td>—</td></tr><tr id="events-resident-row-7"><th scope="row">D2H</th><td>1074</td><td>2180686<br>+ 2992435</td><td>2196010<br>+ 1605706</td><td>4194304</td></tr></tbody></table></div>
+<p>В <code>resident</code> после ядер первого шага (ID <strong>635</strong> и <strong>646</strong>) сразу идут ядра второго (ID <strong>657</strong> и <strong>668</strong>), а не D2H. Итоговая D2H начинается в 2 196 010 нс и длится 1 605 706 нс. Между четвёртым ядром и этой копией <strong>пропущены ядра 5–40 и соответствующие API</strong>; время не сжато. Найдём их в своём выделении или в <a href="evidence/resident-events.tsv">полной таблице resident</a>.</p>
+<p>У обоих ядер короткое имя <code>vectorized_elementwise_kernel</code>. В полном имени первого ищем <code>MulFunctor&lt;float&gt;</code> — умножение, у второго <code>CUDAFunctorOnSelf_add&lt;float&gt;</code> — сложение. Так связываем два события с одной <a href="#torch-roundtrip-line-32">строкой 32</a>, а не предполагаем «одна строка — одно ядро». <a href="evidence/kernel-identities.tsv">Полные имена и счётчики</a> подтверждают по 20 умножений и 20 сложений в каждом измеренном диапазоне.</p>
+<p class="system-scroll-note">Таблицу можно прокрутить вправо ↔</p><div class="system-table" role="region" aria-labelledby="api-summary-caption" tabindex="0"><table id="api-summary"><caption id="api-summary-caption">Время CPU внутри выбранных CUDA API, не дополнительное GPU-время</caption><thead><tr id="api-summary-header"><th scope="col">CUDA API</th><th scope="col">roundtrip: число</th><th scope="col">Σ длительностей, мс</th><th scope="col">resident: число</th><th scope="col">Σ длительностей, мс</th></tr></thead><tbody><tr id="api-summary-row-1"><th scope="row"><code>cudaMemcpyAsync</code></th><td>40</td><td>34.614006</td><td>2</td><td>4.105130</td></tr><tr id="api-summary-row-2"><th scope="row"><code>cudaLaunchKernel</code></th><td>40</td><td>0.377078</td><td>40</td><td>0.288754</td></tr><tr id="api-summary-row-3"><th scope="row"><code>cudaStreamSynchronize</code></th><td>40</td><td>1.850740</td><td>2</td><td>0.085971</td></tr></tbody></table></div>
+<p>В <code>roundtrip</code> суммарное время внутри вызовов <code>cudaMemcpyAsync</code> — 34.614006 мс. Почему «Async», если вызов не вернулся сразу? Он ставит копию в очередь, но подготовка передачи и ожидание могут занять время на стороне CPU. Здесь используется обычная, не закреплённая для передачи память CPU. События API и GPU могут перекрываться — это видно на ID 1156. <strong>Сумму API нельзя прибавлять к сумме GPU</strong>, чтобы получить полное прошедшее время. И нельзя вычитать одну сумму из другой и называть остаток точным «временем Python».</p>
+<p>Длительность самого NVTX-диапазона в трассе: <code>measured_roundtrip</code> — <strong>38.499166 мс</strong>, <code>measured_resident</code> — <strong>5.312016 мс</strong>. Это ещё одна величина: прошедшее время интервала под трассировкой. Его границы сохранены в <a href="evidence/intervals.tsv">intervals.tsv</a>. Полная <a href="evidence/summary.tsv">сводка событий</a> содержит и остальные API, не показанные в компактной таблице.</p>
+<h3 id="cli-check">Повторим проверку из CLI</h3>
+<p>Перейдём в папку с <code>roundtrip.nsys-rep</code> и <code>resident.nsys-rep</code>. Экспортируем их в новые SQLite-файлы, затем запросим события всей трассы:</p>
+<pre class="l04-command"><code>nsys export --type sqlite --output roundtrip.sqlite roundtrip.nsys-rep
+nsys export --type sqlite --output resident.sqlite resident.nsys-rep
+nsys stats --report cuda_gpu_trace,cuda_api_trace,nvtx_sum --format csv roundtrip.sqlite
+nsys stats --report cuda_gpu_trace,cuda_api_trace,nvtx_sum --format csv resident.sqlite</code></pre>
+<p><code>cuda_gpu_trace</code> показывает копии и ядра на GPU, <code>cuda_api_trace</code> — вызовы CUDA на CPU. Обе таблицы охватывают <strong>всю трассу</strong>, включая прогрев. В <code>nvtx_sum</code> (сводке по именам диапазонов) найдём <code>measured_*</code>, а для точного отбора событий используем границы диапазона из экспорта и связь с API. Числа 20/40/20 и 1/40/1 выше получены таким отбором, а не суммой строк всей трассы.</p>
+<p>Для отдельной проверки чисел на странице скачаем <a href="evidence/roundtrip-events.tsv" download>roundtrip-events.tsv</a> и <a href="evidence/resident-events.tsv" download>resident-events.tsv</a> в одну папку и перейдём в неё. Эти TSV уже отфильтрованы по <code>measured_*</code>; команды <code>nsys</code> выше их не создают. Посчитаем, сколько раз встречается каждое значение в колонке <code>track</code>:</p>
+<pre class="l04-command"><code>cut -f1 roundtrip-events.tsv | sort | uniq -c
+cut -f1 resident-events.tsv | sort | uniq -c</code></pre>
+<p>Получаем число строк каждого типа: сначала <code>roundtrip</code>, затем <code>resident</code>. Строка <code>track</code> — заголовок, не событие.</p>
+<div class="system-output-pair"><section aria-labelledby="count-roundtrip-title"><h3 id="count-roundtrip-title">roundtrip-events.tsv</h3><pre class="l04-stdout"><code>    201 CUDA_API
+     20 D2H
+     20 H2D
+     40 KERNEL
+      1 track</code></pre></section><section aria-labelledby="count-resident-title"><h3 id="count-resident-title">resident-events.tsv</h3><pre class="l04-stdout"><code>     87 CUDA_API
+      1 D2H
+      1 H2D
+     40 KERNEL
+      1 track</code></pre></section></div>
+<p><code>CUDA_API</code> — число вызовов на CPU, <code>KERNEL</code> — число ядер на GPU. Сравним прежде всего строки H2D и D2H: обе падают с 20 до 1, а число ядер остаётся 40. Если числа в отчёте отличаются, проверим выделенный интервал, прогрев и значение <code>--iterations</code>.</p>
+</details>
+</section>
+
+
+</article>
+<footer><nav class="lesson-nav" aria-label="Навигация лекции"><a href="../index.html">← Оптимизация и отладка CUDA-программ</a><a href="#code">К листингу ↑</a><a href="../compute/index.html">Дальше: Nsight Compute →</a></nav></footer>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+</main></body></html>

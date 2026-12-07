@@ -1,0 +1,3 @@
+mode	nvtx	start_ns	end_ns	duration_ns
+roundtrip	measured_roundtrip	2977243805	3015742971	38499166
+resident	measured_resident	2412285498	2417597514	5312016

@@ -1,0 +1,2 @@
+coalesced   0.243 ms     552.2 useful GB/s   PASS
+strided     0.261 ms     514.1 useful GB/s   PASS

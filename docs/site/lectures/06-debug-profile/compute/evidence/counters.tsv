@@ -1,0 +1,74 @@
+report	metric	value	unit
+alu-dependent-metrics.details	sm__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed	47.76	%
+alu-dependent-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	1207959552	inst
+alu-dependent-metrics.details	smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct	0	%
+alu-dependent-metrics.details	smsp__warp_issue_stalled_wait_per_warp_active.pct	72.44	%
+alu-dependent-scheduler.details	One or More Eligible	24.78	%
+alu-dependent-scheduler.details	Issued Warp Per Scheduler	0.25	—
+alu-dependent-scheduler.details	No Eligible	75.22	%
+alu-dependent-scheduler.details	Active Warps Per Scheduler	1	warp
+alu-dependent-scheduler.details	Eligible Warps Per Scheduler	0.25	warp
+alu-ilp4-metrics.details	sm__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed	90.61	%
+alu-ilp4-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	1207959552	inst
+alu-ilp4-metrics.details	smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct	0	%
+alu-ilp4-metrics.details	smsp__warp_issue_stalled_wait_per_warp_active.pct	47.17	%
+alu-ilp4-scheduler.details	One or More Eligible	47.15	%
+alu-ilp4-scheduler.details	Issued Warp Per Scheduler	0.47	—
+alu-ilp4-scheduler.details	No Eligible	52.85	%
+alu-ilp4-scheduler.details	Active Warps Per Scheduler	1	warp
+alu-ilp4-scheduler.details	Eligible Warps Per Scheduler	0.47	warp
+alu-ilp8-metrics.details	sm__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed	92.61	%
+alu-ilp8-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	1207959552	inst
+alu-ilp8-metrics.details	smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct	0	%
+alu-ilp8-metrics.details	smsp__warp_issue_stalled_wait_per_warp_active.pct	48.20	%
+alu-ilp8-scheduler.details	One or More Eligible	48.18	%
+alu-ilp8-scheduler.details	Issued Warp Per Scheduler	0.48	—
+alu-ilp8-scheduler.details	No Eligible	51.82	%
+alu-ilp8-scheduler.details	Active Warps Per Scheduler	1	warp
+alu-ilp8-scheduler.details	Eligible Warps Per Scheduler	0.48	warp
+alu-many-metrics.details	sm__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed	98.85	%
+alu-many-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	9663676416	inst
+alu-many-metrics.details	smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct	38.40	%
+alu-many-metrics.details	smsp__warp_issue_stalled_wait_per_warp_active.pct	11.23	%
+alu-many-scheduler.details	One or More Eligible	51.16	%
+alu-many-scheduler.details	Issued Warp Per Scheduler	0.51	—
+alu-many-scheduler.details	No Eligible	48.84	%
+alu-many-scheduler.details	Active Warps Per Scheduler	4.56	warp
+alu-many-scheduler.details	Eligible Warps Per Scheduler	2.27	warp
+divergence-divergent-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	536870912	inst
+divergence-divergent-metrics.details	smsp__average_thread_inst_executed_per_inst_executed.ratio	16.06	—
+divergence-divergent-metrics.details	smsp__sass_branch_targets_threads_divergent.sum	8192	branches
+divergence-uniform-metrics.details	sm__sass_thread_inst_executed_op_ffma_pred_on.sum	536870912	inst
+divergence-uniform-metrics.details	smsp__average_thread_inst_executed_per_inst_executed.ratio	32	—
+divergence-uniform-metrics.details	smsp__sass_branch_targets_threads_divergent.sum	0	branches
+matmul-metrics.details	dram__bytes_read.sum	1004761472	byte
+matmul-metrics.details	dram__bytes_write.sum	67690560	byte
+matmul-metrics.details	dram__throughput.avg.pct_of_peak_sustained_elapsed	16.09	%
+matmul-metrics.details	l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio	15.97	sector
+matmul-metrics.details	l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_st.ratio	16	sector
+matmul-metrics.details	l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum	0	—
+matmul-metrics.details	l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum	0	—
+matmul-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_ld.sum	0	sector
+matmul-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum	0	sector
+matmul-metrics.details	sm__inst_executed_pipe_fma.avg.pct_of_peak_sustained_elapsed	82.01	%
+matmul-metrics.details	sm__warps_active.avg.pct_of_peak_sustained_active	48.36	%
+matmul-metrics.details	smsp__average_thread_inst_executed_per_inst_executed.ratio	32	—
+matmul-metrics.details	smsp__sass_branch_targets_threads_divergent.sum	0	branches
+matmul-metrics.details	smsp__warp_issue_stalled_barrier_per_warp_active.pct	5.78	%
+matmul-metrics.details	smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct	6.95	%
+memory-coalesced-metrics.details	dram__bytes_read.sum	67130336	byte
+memory-coalesced-metrics.details	dram__throughput.avg.pct_of_peak_sustained_elapsed	90.08	%
+memory-coalesced-metrics.details	l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio	4	sector
+memory-coalesced-metrics.details	l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum	524288	—
+memory-coalesced-metrics.details	l1tex__throughput.avg.pct_of_peak_sustained_elapsed	14.45	%
+memory-strided-metrics.details	dram__bytes_read.sum	67153952	byte
+memory-strided-metrics.details	dram__throughput.avg.pct_of_peak_sustained_elapsed	81.29	%
+memory-strided-metrics.details	l1tex__average_t_sectors_per_request_pipe_lsu_mem_global_op_ld.ratio	32	sector
+memory-strided-metrics.details	l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum	524288	—
+memory-strided-metrics.details	l1tex__throughput.avg.pct_of_peak_sustained_elapsed	99.26	%
+register_spill-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_ld.sum	0	sector
+register_spill-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum	0	sector
+register_spill-metrics.details	sm__warps_active.avg.pct_of_peak_sustained_active	33.71	%
+register_spill_r32-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_ld.sum	20086784	sector
+register_spill_r32-metrics.details	l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum	20086784	sector
+register_spill_r32-metrics.details	sm__warps_active.avg.pct_of_peak_sustained_active	40.98	%

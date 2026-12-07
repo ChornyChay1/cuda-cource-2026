@@ -2,7 +2,7 @@
 
 #include <random>
 
-#include "bench.cuh"
+#include "../bench.cuh"
 
 namespace {
 constexpr int kTile = 128;

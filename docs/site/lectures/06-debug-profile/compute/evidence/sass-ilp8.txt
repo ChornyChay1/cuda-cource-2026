@@ -1,0 +1,8 @@
+/*0140*/                   FFMA R3, R3, R2.reuse, c[0x0][0x170] ;
+/*0160*/                   FFMA R5, R5, R2.reuse, c[0x0][0x170] ;
+/*0170*/                   FFMA R7, R7, R2.reuse, c[0x0][0x170] ;
+/*0180*/                   FFMA R9, R9, R2.reuse, c[0x0][0x170] ;
+/*0190*/                   FFMA R11, R11, R2.reuse, c[0x0][0x170] ;
+/*01a0*/                   FFMA R13, R13, R2, c[0x0][0x170] ;
+/*01b0*/                   FFMA R15, R15, R2.reuse, c[0x0][0x170] ;
+/*01c0*/                   FFMA R17, R17, R2.reuse, c[0x0][0x170] ;

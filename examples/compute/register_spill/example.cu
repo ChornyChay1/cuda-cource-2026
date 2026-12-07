@@ -1,6 +1,6 @@
 #include <cstdint>
 
-#include "bench.cuh"
+#include "../bench.cuh"
 
 namespace {
 constexpr int kThreads = 128;

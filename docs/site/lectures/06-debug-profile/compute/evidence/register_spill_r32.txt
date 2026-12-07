@@ -1,0 +1,1 @@
+32 registers/thread, 160 local bytes/thread, 0.717 ms   PASS

@@ -1,0 +1,3 @@
+nvcc -std=c++17 -O3 -lineinfo -arch=sm_75 -Xptxas=-v compute/matmul/example.cu -o build/sm_75/matmul -lcublas
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 1 barriers, 16384 bytes smem, 380 bytes cmem[0]

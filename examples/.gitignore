@@ -1,0 +1,25 @@
+# Старые локальные src/, include/, сборки и отчёты остаются вне индекса.
+*
+!.gitignore
+!Makefile
+!README.md
+
+!compute/
+!compute/**/
+!compute/**/*.cu
+!compute/**/*.cuh
+!compute/**/README.md
+
+!sanitizer/
+!sanitizer/**/
+!sanitizer/**/example.cu
+!sanitizer/**/README.md
+!sanitizer/check.py
+!sanitizer/test_check.py
+
+!system/
+!system/**/
+!system/**/example.py
+!system/**/test_example.py
+!system/**/requirements.txt
+!system/**/README.md

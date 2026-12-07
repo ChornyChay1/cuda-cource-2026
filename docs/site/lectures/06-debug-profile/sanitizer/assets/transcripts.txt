@@ -1,0 +1,95 @@
+Fresh sanitized capture: run-20261207-student-revision
+Excerpted stdout/stderr is literal. Commands are recorded from standalone directories.
+EXIT is process status; CPU PASS/FAIL and tool summaries are separate observations.
+
+=== memcheck-normal ===
+./memcheck
+memcheck: исправлен, элементов 1024, под выход выделено 4096 байт
+CPU: проверено 1024 элементов, несовпадений 0 — PASS
+EXIT: 0
+
+=== memcheck-fixed ===
+compute-sanitizer --tool memcheck --error-exitcode 99 ./memcheck
+memcheck: исправлен, элементов 1024, под выход выделено 4096 байт
+CPU: проверено 1024 элементов, несовпадений 0 — PASS
+========= ERROR SUMMARY: 0 errors
+EXIT: 0
+
+=== memcheck-broken ===
+timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool memcheck --error-exitcode 99 ./memcheck --broken
+========= Invalid __global__ write of size 4 bytes
+=========     at <unnamed>::Transform(const float *, float *)+0xc0 in example.cu:23
+=========     by thread (0,0,0) in block (1,0,0)
+EXIT: 99
+
+=== racecheck-normal ===
+./racecheck
+racecheck: исправлен, один блок, два warp, 64 элементов
+CPU: проверено 64 элементов, несовпадений 0 — PASS
+EXIT: 0
+
+=== racecheck-fixed ===
+compute-sanitizer --tool racecheck --racecheck-report all --error-exitcode 99 ./racecheck
+racecheck: исправлен, один блок, два warp, 64 элементов
+CPU: проверено 64 элементов, несовпадений 0 — PASS
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+EXIT: 0
+
+=== racecheck-broken ===
+timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool racecheck --racecheck-report all --error-exitcode 99 ./racecheck --broken
+========= Error: Potential RAW hazard detected at __shared__ 0x0 in block (0,0,0) :
+=========     Write Thread (0,0,0) at <unnamed>::Exchange(const float *, float *, bool)+0x90 in example.cu:22
+=========     Read Thread (32,0,0) at <unnamed>::Exchange(const float *, float *, bool)+0xe0 in example.cu:27
+CPU: проверено 64 элементов, несовпадений 0 — PASS
+EXIT: 99
+
+=== initcheck-normal ===
+./initcheck
+initcheck: исправлен, элементов 256, пропущено при копировании 0
+CPU: проверено 256 элементов, несовпадений 0 — PASS
+EXIT: 0
+
+=== initcheck-fixed ===
+compute-sanitizer --tool initcheck --error-exitcode 99 ./initcheck
+initcheck: исправлен, элементов 256, пропущено при копировании 0
+CPU: проверено 256 элементов, несовпадений 0 — PASS
+========= ERROR SUMMARY: 0 errors
+EXIT: 0
+
+=== initcheck-broken ===
+timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool initcheck --error-exitcode 99 ./initcheck --broken
+========= Uninitialized __global__ memory read of size 4 bytes
+=========     at <unnamed>::Transform(const float *, float *)+0x40 in example.cu:22
+=========     by thread (137,0,0) in block (0,0,0)
+CPU: проверено 256 элементов, несовпадений 1 — FAIL
+========= ERROR SUMMARY: 1 error
+EXIT: 99
+
+=== synccheck-normal ===
+./synccheck
+synccheck: исправлен, один блок, 64 потоков
+CPU: проверено 64 элементов, несовпадений 0 — PASS
+EXIT: 0
+
+=== synccheck-fixed ===
+compute-sanitizer --tool synccheck --error-exitcode 99 ./synccheck
+synccheck: исправлен, один блок, 64 потоков
+CPU: проверено 64 элементов, несовпадений 0 — PASS
+========= ERROR SUMMARY: 0 errors
+EXIT: 0
+
+=== synccheck-broken ===
+timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool synccheck --error-exitcode 99 ./synccheck --broken
+========= Barrier error detected. Divergent thread(s) in warp.
+=========     at <unnamed>::Transform(const int *, int *, bool)+0xe0 in example.cu:27
+=========     by thread (1,0,0) in block (0,0,0)
+EXIT: 99
+
+=== memcheck-initcheck-broken ===
+timeout --signal=TERM --kill-after=5s 20s compute-sanitizer --tool memcheck --error-exitcode 99 ./initcheck --broken
+i=137: получено -2, ожидалось -23
+initcheck: --broken, элементов 256, пропущено при копировании 1
+CPU: проверено 256 элементов, несовпадений 1 — FAIL
+========= Target application returned an error
+========= ERROR SUMMARY: 0 errors
+EXIT: 1
