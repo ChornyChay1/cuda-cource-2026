@@ -120,25 +120,36 @@ __device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
 
 __global__ void SobelShared(const std::uint8_t* input, std::uint8_t* output,
                             int width, int height) {
-  constexpr int tile_width = window_block_width + 2;
-  constexpr int tile_height = window_block_height * shared_rows + 2;
+  constexpr int halo = 1;
+  constexpr int output_width = window_block_width;
+  constexpr int output_height = window_block_height * shared_rows;
+  constexpr int tile_width = output_width + 2 * halo;
+  constexpr int tile_height = output_height + 2 * halo;
   constexpr int threads = window_block_width * window_block_height;
   __shared__ std::uint8_t tile[tile_height * tile_width];
 
-  const int origin_x = blockIdx.x * window_block_width;
-  const int origin_y = blockIdx.y * window_block_height * shared_rows;
+  const int origin_x = blockIdx.x * output_width;
+  const int origin_y = blockIdx.y * output_height;
   const int tx = threadIdx.x;
   const int ty = threadIdx.y;
   const int thread = ty * window_block_width + tx;
   for (int i = thread; i < tile_height * tile_width; i += threads) {
-    tile[i] = ReadPixel(input, width, height, origin_x + i % tile_width - 1,
-                        origin_y + i / tile_width - 1);
+    const int tile_x = i % tile_width;
+    const int tile_y = i / tile_width;
+
+    // The first and last rows and columns are the halo.
+    const int input_x = origin_x + tile_x - halo;
+    const int input_y = origin_y + tile_y - halo;
+    tile[i] = ReadPixel(input, width, height, input_x, input_y);
   }
   __syncthreads();
 
   const int x = origin_x + tx;
   const int y = origin_y + ty * shared_rows;
-  const int center = (ty * shared_rows + 1) * tile_width + tx + 1;
+  // Skip the top and left halo to find the first output center.
+  const int center_x = tx + halo;
+  const int center_y = ty * shared_rows + halo;
+  const int center = center_y * tile_width + center_x;
   RunSobelColumn(tile + center, tile_width, output, width, height, x, y);
 }
 
