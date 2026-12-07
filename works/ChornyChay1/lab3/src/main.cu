@@ -70,51 +70,32 @@ __device__ SobelRow ReadSobelRow(const std::uint8_t* center) {
   return {right - left, left + 2 * center[0] + right};
 }
 
-__device__ void WriteSobelColumn(const std::uint8_t* input, int input_stride,
-                                 std::uint8_t* output, int width, int height,
-                                 int first_y) {
-  const std::size_t stride = width;
-  const int begin = first_y == 0 ? 1 : 0;
-  const int end = min(shared_rows, height - 1 - first_y);
-
-  if (first_y == 0) {
-    output[0] = 0;
-  }
-  if (first_y + shared_rows >= height) {
-    output[(height - 1 - first_y) * stride] = 0;
-  }
-  if (begin >= end) {
-    return;
-  }
-
-  input += begin * input_stride;
-  SobelRow top = ReadSobelRow(input - input_stride);
-  SobelRow middle = ReadSobelRow(input);
-  for (int i = begin; i < end; ++i) {
-    const SobelRow bottom = ReadSobelRow(input + input_stride);
-    const int gx = top.difference + 2 * middle.difference + bottom.difference;
-    const int gy = bottom.weighted_sum - top.weighted_sum;
-    output[i * stride] = GradientMagnitude(gx, gy);
-    top = middle;
-    middle = bottom;
-    input += input_stride;
-  }
-}
-
 __device__ void RunSobelColumn(const std::uint8_t* input, int input_stride,
                                std::uint8_t* output, int width, int height,
                                int x, int first_y) {
-  if (x >= width || first_y >= height) {
-    return;
-  }
   const std::size_t stride = width;
-  output += first_y * stride + x;
-  if (x == 0 || x == width - 1) {
-    for (int i = 0; i < shared_rows && first_y + i < height; ++i) {
-      output[i * stride] = 0;
+  SobelRow top = ReadSobelRow(input - input_stride);
+  SobelRow middle = ReadSobelRow(input);
+
+  for (int i = 0; i < shared_rows; ++i) {
+    const int y = first_y + i;
+    const SobelRow bottom = ReadSobelRow(input + input_stride);
+    if (x < width && y < height) {
+      const std::size_t row = y;
+      if (IsBorder(x, y, width, height)) {
+        output[row * stride + x] = 0;
+      } else {
+        const int gx = top.difference + 2 * middle.difference + bottom.difference;
+        const int gy = bottom.weighted_sum - top.weighted_sum;
+        output[row * stride + x] = GradientMagnitude(gx, gy);
+      }
     }
-  } else {
-    WriteSobelColumn(input, input_stride, output, width, height, first_y);
+    top = middle;
+    middle = bottom;
+    input += input_stride;
+
+    // All threads must reach the barrier, including out-of-image threads.
+    __syncthreads();
   }
 }
 
