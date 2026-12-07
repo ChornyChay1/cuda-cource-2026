@@ -1,0 +1,24 @@
+#code { margin-top: 32px; }
+.debug-step {
+  min-width: 0;
+  margin-top: clamp(28px, 5vw, 58px);
+  padding-top: clamp(22px, 4vw, 42px);
+  border-top: 1px solid var(--line);
+}
+.debug-step h2 { font-size: clamp(1.45rem, 3vw, 2.15rem); }
+.debug-step > * + * { margin-top: 16px; }
+.debug-step > h3 { margin-top: 30px; }
+.debug-step .l04-command { border-left: 3px solid var(--purple); }
+.debug-step .l04-stdout { background: #f4f1f6; }
+.debug-step pre {
+  min-width: 0;
+  max-width: 100%;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #f1ebf6;
+  font: .9rem/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+.debug-step pre code { overflow-wrap: normal; }
+footer .lesson-nav { display: flex; flex-wrap: wrap; gap: 12px 28px; }

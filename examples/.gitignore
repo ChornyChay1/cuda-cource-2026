@@ -17,6 +17,11 @@
 !sanitizer/check.py
 !sanitizer/test_check.py
 
+!cuda-gdb/
+!cuda-gdb/integer_division/
+!cuda-gdb/integer_division/example.cu
+!cuda-gdb/integer_division/README.md
+
 !system/
 !system/**/
 !system/**/example.py

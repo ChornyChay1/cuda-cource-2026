@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUDA-GDB: где теряются 0,5? · Лекция 06 · CUDA</title>
+<link rel="icon" href="../../../favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="stylesheet" href="../../03-memory/lesson.css">
+<link rel="stylesheet" href="../../03-memory/lesson-nav.css">
+<link rel="stylesheet" href="../../04-sync-types/lesson04.css">
+<link rel="stylesheet" href="../../../assets/site.css">
+<link rel="stylesheet" href="cuda-gdb.css">
+</head>
+<body><main>
+<nav class="course-breadcrumbs" aria-label="Путь по курсу"><ol role="list"><li><a href="../../../index.html">Курс CUDA</a></li><li><a href="../../index.html">Лекции</a></li><li><a href="../index.html">Лекция 06</a></li><li><span aria-current="page">CUDA-GDB</span></li></ol></nav>
+<nav class="lesson-topnav" aria-label="Шаги отладки"><a href="#code">Код</a><a href="#first-mismatch">Первое расхождение</a><a href="#gpu-stop">Остановка внутри ядра</a><a href="#threads">Блоки и потоки</a><a href="#by-value">Условие на значение</a><a href="#fix">Исправление</a></nav>
+<header class="hero"><p class="kicker">CUDA / Лекция 06 · Оптимизация и отладка CUDA-программ</p><h1>CUDA-GDB: где теряются 0,5?</h1><p class="lead">Ядро делит числа пополам. CUDA не сообщает об ошибке, но часть ответов не совпадает с CPU. Найдём первый неверный результат и посмотрим, что вычислил его поток.</p></header>
+<article>
+<section class="listing" id="code" aria-labelledby="listing-title">
+<header class="listing-header"><h2 id="listing-title">Код: example.cu</h2><div class="actions"><a href="../downloads/integer_division.zip" download>Скачать пример (.zip)</a><button type="button" data-copy="code-integer-division" data-copy-fallback="Не получилось скопировать. Скачаем ZIP" hidden>Скопировать код</button><span class="sr-only" role="status"></span></div></header>
+<div class="listing-grid"><aside class="reading" aria-labelledby="reading-title">
+<h3 id="reading-title">На что смотрим в коде</h3>
+<p><a href="#halve-line-23">Строки 23–24</a>: каждому потоку соответствует один элемент.</p>
+<p><a href="#halve-line-55">Строка 55</a>: три блока по 64 потока, то есть по два варпа по 32 потока в блоке.</p>
+<p><a href="#halve-line-63">Строки 63–73</a>: CPU сравнивает все ответы и подробно печатает только первое расхождение.</p>
+<p><a class="back" href="#first-mismatch">К запуску ↓</a></p></aside>
+<figure class="code-frame" id="code-integer-division" data-source="examples/cuda-gdb/integer_division/example.cu"><figcaption>example.cu<span class="l04-mobile-code">Длинную строку можно прокрутить внутри кода.</span><span class="hint-how" hidden>Подсказка открывается по нажатию на номер строки или при наведении курсора. ↑/↓ — перейти к соседней подсказке, Esc — закрыть.</span></figcaption>
+<pre><code><span class="source-line key" id="halve-line-1" data-what="Подключаем CUDA Runtime." data-how="Заголовок объявляет операции с памятью, синхронизацию и коды статусов." data-why="Ошибки вызовов CUDA проверяем отдельно от результата деления."><span class="line-no" aria-hidden="true">1</span><span class="src">#include &lt;cuda_runtime.h&gt;</span></span>
+<span class="source-line" id="halve-line-2"><span class="line-no" aria-hidden="true">2</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-3" data-what="Подключаем форматированный вывод." data-how="std::printf выводит результат проверки, std::fprintf пишет в stderr." data-why="По сообщениям различим арифметическое расхождение и ошибку запуска."><span class="line-no" aria-hidden="true">3</span><span class="src">#include &lt;cstdio&gt;</span></span>
+<span class="source-line key" id="halve-line-4" data-what="Подключаем std::exit." data-how="Он завершает процесс с указанным кодом." data-why="При ошибке CUDA не сравниваем незаполненный выход с эталоном."><span class="line-no" aria-hidden="true">4</span><span class="src">#include &lt;cstdlib&gt;</span></span>
+<span class="source-line key" id="halve-line-5" data-what="Подключаем сравнение строк." data-how="std::strcmp проверяет написание --trace." data-why="Отладочная печать включается только по запросу."><span class="line-no" aria-hidden="true">5</span><span class="src">#include &lt;cstring&gt;</span></span>
+<span class="source-line" id="halve-line-6"><span class="line-no" aria-hidden="true">6</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-7" data-what="Задаём три блока." data-how="kBlocks становится первым параметром запуска ядра." data-why="Можно сравнить одинаковый номер потока в разных блоках."><span class="line-no" aria-hidden="true">7</span><span class="src">constexpr int kBlocks = 3;</span></span>
+<span class="source-line key" id="halve-line-8" data-what="Задаём 64 потока на блок." data-how="На RTX 6000 это два варпа по 32 потока." data-why="Сравним потоки 1 и 33 в одном блоке, но в разных варпах."><span class="line-no" aria-hidden="true">8</span><span class="src">constexpr int kThreads = 64;</span></span>
+<span class="source-line key" id="halve-line-9" data-what="Вычисляем размер массивов." data-how="Три блока по 64 потока дают 192 элемента." data-why="Каждому запущенному потоку достаётся ровно один элемент, без хвоста."><span class="line-no" aria-hidden="true">9</span><span class="src">constexpr int kCount = kBlocks * kThreads;</span></span>
+<span class="source-line" id="halve-line-10"><span class="line-no" aria-hidden="true">10</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-11" data-what="Принимаем результат вызова CUDA." data-how="status содержит код, call — текст вызова." data-why="Сообщение покажет, на каком вызове остановилась программа."><span class="line-no" aria-hidden="true">11</span><span class="src">void CheckCuda(cudaError_t status, const char* call) {</span></span>
+<span class="source-line key" id="halve-line-12" data-what="Проверяем код выполнения." data-how="Внутрь блока попадаем, только если статус не cudaSuccess." data-why="При успешных вызовах вывод не загораживает результат сверки."><span class="line-no" aria-hidden="true">12</span><span class="src">    if (status != cudaSuccess) {</span></span>
+<span class="source-line key" id="halve-line-13" data-what="Печатаем вызов и причину сбоя." data-how="cudaGetErrorString расшифровывает код; stderr отделяет диагностику от результата." data-why="Можно отличить, например, ошибку выделения от ошибки копирования."><span class="line-no" aria-hidden="true">13</span><span class="src">        std::fprintf(stderr, &quot;%s: %s\n&quot;, call, cudaGetErrorString(status));</span></span>
+<span class="source-line key" id="halve-line-14" data-what="Завершаем процесс при сбое CUDA." data-how="Код 2 отличается от кода 1 при неверном ответе." data-why="Дальше нельзя использовать данные, которые CUDA могла не записать."><span class="line-no" aria-hidden="true">14</span><span class="src">        std::exit(2);</span></span>
+<span class="source-line key" id="halve-line-15" data-what="Закрываем ветку ошибки." data-how="Успешный вызов проходит мимо печати и выхода." data-why="Программа продолжает подготовку или проверку только после успеха."><span class="line-no" aria-hidden="true">15</span><span class="src">    }</span></span>
+<span class="source-line key" id="halve-line-16" data-what="Завершаем проверку статуса." data-how="Из функции штатно возвращаемся только при cudaSuccess." data-why="Одинаковая проверка подходит и для запуска, и для копирования."><span class="line-no" aria-hidden="true">16</span><span class="src">}</span></span>
+<span class="source-line" id="halve-line-17"><span class="line-no" aria-hidden="true">17</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-18" data-what="Сохраняем название проверяемого вызова." data-how="#call превращает аргумент макроса в текст, а (call) выполняет его один раз." data-why="Не нужно вручную дублировать имя операции в каждом сообщении."><span class="line-no" aria-hidden="true">18</span><span class="src">#define CUDA_CHECK(call) CheckCuda((call), #call)</span></span>
+<span class="source-line" id="halve-line-19"><span class="line-no" aria-hidden="true">19</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-20" data-what="Объявляем ядро деления." data-how="input указывает на целые входы, output — на вещественные ответы, trace включает печать." data-why="Тип выхода позволяет сохранить 0,5, если вычисление их не потеряло."><span class="line-no" aria-hidden="true">20</span><span class="src">__global__ void Halve(const int* input, float* output, bool trace) {</span></span>
+<span class="source-line key" id="halve-line-21" data-what="Запоминаем номер блока." data-how="blockIdx.x — координата в одномерной сетке." data-why="У потока 1 в блоках 0 и 1 одинаковый номер внутри блока, но разные глобальные индексы."><span class="line-no" aria-hidden="true">21</span><span class="src">    const int block = blockIdx.x;</span></span>
+<span class="source-line key" id="halve-line-22" data-what="Запоминаем номер потока в блоке." data-how="threadIdx.x принимает значения от 0 до 63." data-why="По нему можно выбрать поток в условии точки останова."><span class="line-no" aria-hidden="true">22</span><span class="src">    const int thread = threadIdx.x;</span></span>
+<span class="source-line key" id="halve-line-23" data-what="Находим глобальный индекс." data-how="Умножаем номер блока на его размер и прибавляем локальный номер потока." data-why="Например, блок 1 и поток 1 обрабатывают элемент 65, а не элемент 1."><span class="line-no" aria-hidden="true">23</span><span class="src">    const int i = block * blockDim.x + thread;</span></span>
+<span class="source-line key" id="halve-line-24" data-what="Читаем целый вход." data-how="Все 192 индекса уже покрывают массив ровно один раз." data-why="В точке перед делением x уже доступен для print."><span class="line-no" aria-hidden="true">24</span><span class="src">    const int x = input[i];</span></span>
+<span class="source-line" id="halve-line-25"><span class="line-no" aria-hidden="true">25</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-26" data-what="Отмечаем учебную ошибку." data-how="Дробь теряется в выражении справа от присваивания." data-why="Причину ищем в арифметике, а не в записи float на GPU."><span class="line-no" aria-hidden="true">26</span><span class="src">    // НАМЕРЕННАЯ ОШИБКА: дробная часть теряется при делении двух int.</span></span>
+<span class="source-line key" id="halve-line-27" data-what="Делим вход на два." data-how="Оба операнда имеют тип int: 1 / 2 даёт 0, и только этот 0 преобразуется во float." data-why="Смена делителя на 2.0f меняет вычисление до присваивания."><span class="line-no" aria-hidden="true">27</span><span class="src">    const float result = x / 2;</span></span>
+<span class="source-line key" id="halve-line-28" data-what="Записываем вычисленный результат." data-how="Элемент output[i] получает готовое значение result." data-why="На остановке здесь в result уже можно увидеть 0 вместо 0,5."><span class="line-no" aria-hidden="true">28</span><span class="src">    output[i] = result;</span></span>
+<span class="source-line" id="halve-line-29"><span class="line-no" aria-hidden="true">29</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-30" data-what="Выбираем пять потоков для печати." data-how="Это поток 1 каждого блока и потоки 32 и 33 только блока 1." data-why="Сравним блоки и два соседних потока, не печатая все 192 строки."><span class="line-no" aria-hidden="true">30</span><span class="src">    if (trace &amp;&amp; (thread == 1 || (block == 1 &amp;&amp; (thread == 32 || thread == 33)))) {</span></span>
+<span class="source-line key" id="halve-line-31" data-what="Задаём поля сообщения из ядра." data-how="%d печатает координаты и целый вход, %.1f — результат с одним знаком после точки." data-why="Строки можно сопоставить даже при разном порядке вывода."><span class="line-no" aria-hidden="true">31</span><span class="src">        printf(&quot;block=%d thread=%d i=%d input=%d result=%.1f\n&quot;,</span></span>
+<span class="source-line key" id="halve-line-32" data-what="Передаём значения текущего потока." data-how="Аргументы идут в порядке полей сообщения: блок, поток, индекс, вход и ответ." data-why="По одной строке видно, какой вход дал напечатанный результат."><span class="line-no" aria-hidden="true">32</span><span class="src">               block, thread, i, x, result);</span></span>
+<span class="source-line key" id="halve-line-33" data-what="Закрываем ветку печати." data-how="Остальные потоки не вызывают printf." data-why="Отбор строк не меняет ни вычисление, ни запись в массив."><span class="line-no" aria-hidden="true">33</span><span class="src">    }</span></span>
+<span class="source-line key" id="halve-line-34" data-what="Завершаем работу потока." data-how="После записи и возможного printf поток выходит из ядра." data-why="На CPU дождёмся завершения всего запуска, а не отдельного потока."><span class="line-no" aria-hidden="true">34</span><span class="src">}</span></span>
+<span class="source-line" id="halve-line-35"><span class="line-no" aria-hidden="true">35</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-36" data-what="Входим в CPU-часть программы." data-how="main получает число аргументов и их строки." data-why="Из терминала можно включить печать, не меняя код ядра."><span class="line-no" aria-hidden="true">36</span><span class="src">int main(int argc, char** argv) {</span></span>
+<span class="source-line key" id="halve-line-37" data-what="Проверяем флаг --trace." data-how="Сравниваем argv[1] только при argc == 2." data-why="Без флага программа не обращается к отсутствующему аргументу."><span class="line-no" aria-hidden="true">37</span><span class="src">    const bool trace = argc == 2 &amp;&amp; std::strcmp(argv[1], &quot;--trace&quot;) == 0;</span></span>
+<span class="source-line key" id="halve-line-38" data-what="Отсекаем лишние и неизвестные аргументы." data-how="Допустим запуск без флагов или с одним --trace." data-why="Опечатка не превратится незаметно в обычный запуск."><span class="line-no" aria-hidden="true">38</span><span class="src">    if (argc != 1 &amp;&amp; !trace) {</span></span>
+<span class="source-line key" id="halve-line-39" data-what="Показываем допустимый запуск." data-how="Сообщение содержит имя бинарника и необязательный флаг." data-why="Ошибка ввода не смешивается с отчётом GPU."><span class="line-no" aria-hidden="true">39</span><span class="src">        std::fprintf(stderr, &quot;Usage: %s [--trace]\n&quot;, argv[0]);</span></span>
+<span class="source-line key" id="halve-line-40" data-what="Выходим при ошибке аргументов." data-how="Возвращаем 2 до выделения памяти или запуска CUDA." data-why="Код 1 остаётся признаком несовпадения результатов."><span class="line-no" aria-hidden="true">40</span><span class="src">        return 2;</span></span>
+<span class="source-line key" id="halve-line-41" data-what="Закрываем проверку аргументов." data-how="Дальше trace уже однозначно равен true или false." data-why="Оба разрешённых запуска используют один и тот же вход."><span class="line-no" aria-hidden="true">41</span><span class="src">    }</span></span>
+<span class="source-line" id="halve-line-42"><span class="line-no" aria-hidden="true">42</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-43" data-what="Выделяем вход на CPU." data-how="В массиве 192 элемента типа int." data-why="Целый вход остаётся целым при вычислении x / 2."><span class="line-no" aria-hidden="true">43</span><span class="src">    int input[kCount];</span></span>
+<span class="source-line key" id="halve-line-44" data-what="Выделяем место под ответы на CPU." data-how="В массиве 192 элемента типа float." data-why="После копирования сравним точные целые и половинки, например 0 и 0,5."><span class="line-no" aria-hidden="true">44</span><span class="src">    float output[kCount];</span></span>
+<span class="source-line key" id="halve-line-45" data-what="Обходим все индексы входа." data-how="Счётчик идёт от нуля до kCount − 1." data-why="В выборку попадут и чётные, и нечётные значения."><span class="line-no" aria-hidden="true">45</span><span class="src">    for (int i = 0; i &lt; kCount; ++i) {</span></span>
+<span class="source-line key" id="halve-line-46" data-what="Заполняем вход номером элемента." data-how="Значение input[i] равно i." data-why="По индексу 65 можно сразу предсказать вход 65 и эталон 32,5."><span class="line-no" aria-hidden="true">46</span><span class="src">        input[i] = i;</span></span>
+<span class="source-line key" id="halve-line-47" data-what="Завершаем заполнение входа." data-how="К этому месту записаны все 192 ячейки." data-why="Копируем на GPU полностью подготовленный массив."><span class="line-no" aria-hidden="true">47</span><span class="src">    }</span></span>
+<span class="source-line" id="halve-line-48"><span class="line-no" aria-hidden="true">48</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-49" data-what="Заводим указатель на вход GPU." data-how="cudaMalloc запишет сюда адрес выделенного буфера." data-why="Ядро получит адрес в памяти GPU, а не адрес локального массива CPU."><span class="line-no" aria-hidden="true">49</span><span class="src">    int* d_input = nullptr;</span></span>
+<span class="source-line key" id="halve-line-50" data-what="Заводим указатель на выход GPU." data-how="Тип float* соответствует типу ответов ядра." data-why="У входа и выхода свои буферы и размеры."><span class="line-no" aria-hidden="true">50</span><span class="src">    float* d_output = nullptr;</span></span>
+<span class="source-line key" id="halve-line-51" data-what="Выделяем память для целых входов." data-how="sizeof(input) даёт размер всего массива в байтах." data-why="Все чтения input[i] помещаются в выделенный буфер."><span class="line-no" aria-hidden="true">51</span><span class="src">    CUDA_CHECK(cudaMalloc(&amp;d_input, sizeof(input)));</span></span>
+<span class="source-line key" id="halve-line-52" data-what="Выделяем память для вещественных ответов." data-how="sizeof(output) берёт размер массива float целиком." data-why="Места хватает для каждой из 192 записей."><span class="line-no" aria-hidden="true">52</span><span class="src">    CUDA_CHECK(cudaMalloc(&amp;d_output, sizeof(output)));</span></span>
+<span class="source-line key" id="halve-line-53" data-what="Передаём вход на GPU." data-how="cudaMemcpyHostToDevice копирует данные с CPU на устройство." data-why="Ядро прочитает те же числа, которые использует CPU-эталон."><span class="line-no" aria-hidden="true">53</span><span class="src">    CUDA_CHECK(cudaMemcpy(d_input, input, sizeof(input), cudaMemcpyHostToDevice));</span></span>
+<span class="source-line" id="halve-line-54"><span class="line-no" aria-hidden="true">54</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-55" data-what="Запускаем ядро." data-how="В сетке kBlocks блоков по kThreads потоков; передаём оба буфера и флаг." data-why="Координаты (блок, поток) из отладчика можно связать с элементом массива."><span class="line-no" aria-hidden="true">55</span><span class="src">    Halve&lt;&lt;&lt;kBlocks, kThreads&gt;&gt;&gt;(d_input, d_output, trace);</span></span>
+<span class="source-line key" id="halve-line-56" data-what="Проверяем ошибку запуска." data-how="cudaGetLastError читает последний статус ошибки Runtime." data-why="Проблема с запуском не должна выглядеть как обычное числовое несовпадение."><span class="line-no" aria-hidden="true">56</span><span class="src">    CUDA_CHECK(cudaGetLastError());</span></span>
+<span class="source-line key" id="halve-line-57" data-what="Дожидаемся завершения GPU." data-how="cudaDeviceSynchronize ждёт ядро и сообщает ошибки его выполнения." data-why="Теперь результаты готовы, а буфер печати ядра выгружен."><span class="line-no" aria-hidden="true">57</span><span class="src">    CUDA_CHECK(cudaDeviceSynchronize());</span></span>
+<span class="source-line key" id="halve-line-58" data-what="Забираем все ответы на CPU." data-how="cudaMemcpyDeviceToHost копирует весь выходной массив с устройства." data-why="Проверка не ограничивается пятью строками из printf."><span class="line-no" aria-hidden="true">58</span><span class="src">    CUDA_CHECK(cudaMemcpy(output, d_output, sizeof(output), cudaMemcpyDeviceToHost));</span></span>
+<span class="source-line key" id="halve-line-59" data-what="Освобождаем выход GPU." data-how="После копирования результат уже есть на CPU." data-why="Для сверки больше не нужен выходной буфер устройства."><span class="line-no" aria-hidden="true">59</span><span class="src">    CUDA_CHECK(cudaFree(d_output));</span></span>
+<span class="source-line key" id="halve-line-60" data-what="Освобождаем вход GPU." data-how="Ядро закончило чтение; CPU-эталон берёт свой исходный массив." data-why="Оба буфера устройства освобождены до числовой проверки."><span class="line-no" aria-hidden="true">60</span><span class="src">    CUDA_CHECK(cudaFree(d_input));</span></span>
+<span class="source-line" id="halve-line-61"><span class="line-no" aria-hidden="true">61</span><span class="src"></span></span>
+<span class="source-line key" id="halve-line-62" data-what="Обнуляем число расхождений." data-how="mismatches увеличится при каждом неверном ответе." data-why="Даже если подробно печатаем один случай, итог охватывает все ошибки."><span class="line-no" aria-hidden="true">62</span><span class="src">    int mismatches = 0;</span></span>
+<span class="source-line key" id="halve-line-63" data-what="Сравниваем элементы по возрастанию индекса." data-how="Цикл CPU начинается с нуля и доходит до последнего элемента." data-why="Первое расхождение здесь — наименьший индекс, а не первый завершившийся GPU-поток."><span class="line-no" aria-hidden="true">63</span><span class="src">    for (int i = 0; i &lt; kCount; ++i) {</span></span>
+<span class="source-line key" id="halve-line-64" data-what="Считаем вещественный эталон." data-how="Умножение на 0.5f сразу вычисляется во float." data-why="В этом диапазоне все половинки представимы точно; допуск не нужен."><span class="line-no" aria-hidden="true">64</span><span class="src">        const float expected = 0.5f * input[i];</span></span>
+<span class="source-line key" id="halve-line-65" data-what="Сравниваем ответ GPU с эталоном." data-how="Неравенство отмечает каждый элемент, где значения разошлись." data-why="Здесь 0 и 0,5 — разный результат, а не погрешность округления."><span class="line-no" aria-hidden="true">65</span><span class="src">        if (output[i] != expected) {</span></span>
+<span class="source-line key" id="halve-line-66" data-what="Выделяем первое расхождение." data-how="До увеличения счётчика ноль означает, что раньше ошибок не было." data-why="Получим один подробный пример вместо 96 строк."><span class="line-no" aria-hidden="true">66</span><span class="src">            if (mismatches == 0) {</span></span>
+<span class="source-line key" id="halve-line-67" data-what="Начинаем строку первого расхождения." data-how="Первые поля — индекс, блок, поток и входное число." data-why="По этим данным можно поставить условную точку останова."><span class="line-no" aria-hidden="true">67</span><span class="src">                std::printf(&quot;First mismatch: i=%d block=%d thread=%d input=%d &quot;</span></span>
+<span class="source-line key" id="halve-line-68" data-what="Добавляем полученное и ожидаемое значения." data-how="Соседние строковые литералы образуют одну строку формата." data-why="Сразу видно, сколько именно потерялось на этом входе."><span class="line-no" aria-hidden="true">68</span><span class="src">                            &quot;got=%.1f expected=%.1f\n&quot;,</span></span>
+<span class="source-line key" id="halve-line-69" data-what="Восстанавливаем координаты из индекса." data-how="Целая часть i / kThreads — блок, остаток i % kThreads — поток." data-why="Здесь целочисленное деление нужно: мы ищем номер блока, а не половину входа."><span class="line-no" aria-hidden="true">69</span><span class="src">                            i, i / kThreads, i % kThreads, input[i], output[i], expected);</span></span>
+<span class="source-line key" id="halve-line-70" data-what="Завершаем печать первого случая." data-how="Следующие несовпадения эту ветку пропустят." data-why="Счёт при этом продолжится для каждого неверного ответа."><span class="line-no" aria-hidden="true">70</span><span class="src">            }</span></span>
+<span class="source-line key" id="halve-line-71" data-what="Учитываем ещё один неверный элемент." data-how="Увеличиваем mismatches независимо от того, была ли печать." data-why="В дефектном запуске счётчик дойдёт до 96."><span class="line-no" aria-hidden="true">71</span><span class="src">            ++mismatches;</span></span>
+<span class="source-line key" id="halve-line-72" data-what="Завершаем обработку несовпадения." data-how="При равных ответах ни печати, ни прибавления нет." data-why="Чётные входы с верным результатом не считаются ошибками."><span class="line-no" aria-hidden="true">72</span><span class="src">        }</span></span>
+<span class="source-line key" id="halve-line-73" data-what="Заканчиваем полную сверку." data-how="После последней пары счётчик содержит итог по всему массиву." data-why="PASS означает, что совпали все 192 значения."><span class="line-no" aria-hidden="true">73</span><span class="src">    }</span></span>
+<span class="source-line key" id="halve-line-74" data-what="Готовим итоговую строку." data-how="В формате есть размер массива, число ошибок и текстовый статус." data-why="Можно отличить полную проверку от выборочной печати из ядра."><span class="line-no" aria-hidden="true">74</span><span class="src">    std::printf(&quot;Checked %d elements: %d mismatches - %s\n&quot;,</span></span>
+<span class="source-line key" id="halve-line-75" data-what="Выбираем PASS или FAIL." data-how="Нулю расхождений соответствует PASS, любому другому числу — FAIL." data-why="После исправления проверим, что исчезли все 96 расхождений."><span class="line-no" aria-hidden="true">75</span><span class="src">                kCount, mismatches, mismatches == 0 ? &quot;PASS&quot; : &quot;FAIL&quot;);</span></span>
+<span class="source-line key" id="halve-line-76" data-what="Возвращаем код числовой проверки." data-how="Ноль означает совпадение, единица — неверный ответ." data-why="Можно проверить результат запуска без чтения всей строки отчёта."><span class="line-no" aria-hidden="true">76</span><span class="src">    return mismatches == 0 ? 0 : 1;</span></span>
+<span class="source-line key" id="halve-line-77" data-what="Завершаем main." data-how="Наружу уходит код из предыдущей строки." data-why="Командная оболочка может отличить успешный расчёт от ошибки."><span class="line-no" aria-hidden="true">77</span><span class="src">}</span></span></code></pre></figure></div>
+</section>
+
+<section class="debug-step" id="first-mismatch" aria-labelledby="first-mismatch-title">
+<h2 id="first-mismatch-title">1. На каком входе ответ впервые неверный?</h2>
+<p>Собираем <code>example.cu</code> из ZIP и запускаем без отладчика. <code>-g</code> добавляет сведения для отладки CPU-кода, <code>-G</code> — GPU-кода. Такая сборка нужна, чтобы видеть строки и переменные, а не измерять скорость. <code>sm_75</code> — для Quadro RTX 6000.</p>
+<pre class="l04-command"><code>nvcc -g -G -arch=sm_75 example.cu -o halve
+./halve</code></pre>
+<pre class="l04-stdout"><code>First mismatch: i=1 block=0 thread=1 input=1 got=0.0 expected=0.5
+Checked 192 elements: 96 mismatches - FAIL</code></pre>
+<p><code>First mismatch</code> — первое расхождение в порядке проверки массива на CPU. <code>input=1</code> — вход, <code>got=0.0</code> — полученный ответ, <code>expected=0.5</code> — эталон. За элемент <code>i=1</code> отвечает поток 1 блока 0. Проверим, где именно у него исчезают 0,5.</p>
+</section>
+
+<section class="debug-step" id="gpu-stop" aria-labelledby="gpu-stop-title">
+<h2 id="gpu-stop-title">2. Остановимся до деления, затем сделаем шаг</h2>
+<p>Открываем <code>cuda-gdb</code>, чтобы остановиться внутри GPU-ядра. Сначала включаем остановку на входе в ядро: к этому моменту отладчик уже видит его строки и переменные.</p>
+<pre class="l04-command"><code>cuda-gdb -q ./halve</code></pre>
+<pre class="l04-command"><code>set cuda break_on_launch application
+run</code></pre>
+<pre class="l04-stdout"><code>21	    const int block = blockIdx.x;</code></pre>
+<h3 id="line-breakpoint">Точка останова на строке</h3>
+<p>В приглашении <code>(cuda-gdb)</code> выключаем автоматическую остановку на входе. Командой <code>break файл:строка</code> ставим точку останова на <a href="#halve-line-24">чтение входа</a> и продолжаем выполнение:</p>
+<pre class="l04-command"><code>set cuda break_on_launch none
+break example.cu:24
+continue</code></pre>
+<pre class="l04-stdout"><code>24	    const int x = input[i];</code></pre>
+<p>Остановились перед чтением. Условия у точки нет: мы указали строку, но не выбрали поток. Отключаем первую точку (<code>disable 1</code>) и ставим вторую, уже перед делением на <a href="#halve-line-27">строке 27</a>. С <code>if</code> остановится именно поток 1 блока 0, который дал первое расхождение.</p>
+<pre class="l04-command"><code>disable 1
+break example.cu:27 if blockIdx.x == 0 &amp;&amp; threadIdx.x == 1
+continue</code></pre>
+<pre class="l04-stdout"><code>27	    const float result = x / 2;</code></pre>
+<h3 id="variable-context">Что видно в месте остановки?</h3>
+<p>Посмотрим, где остановились. <code>list .</code> показывает исходник вокруг текущей строки, не выполняя его. Вот середина вывода:</p>
+<pre class="l04-stdout"><code>(cuda-gdb) list .
+23	    const int i = block * blockDim.x + thread;
+24	    const int x = input[i];
+25
+26	    // НАМЕРЕННАЯ ОШИБКА: дробная часть теряется при делении двух int.
+27	    const float result = x / 2;
+28	    output[i] = result;</code></pre>
+<p><code>info args</code> показывает, что передали в ядро. <code>input</code> и <code>output</code> — адреса буферов, не их содержимое; в другом запуске адреса могут отличаться. <code>trace = false</code> значит, что печать из ядра выключена.</p>
+<pre class="l04-stdout"><code>(cuda-gdb) info args
+input = 0x7fffd3200000
+output = 0x7fffd3200400
+trace = false</code></pre>
+<p><code>info locals</code> показывает локальные переменные выбранного потока. По <code>block</code> и <code>thread</code> сверяем, что остановились там, где хотели; <code>x</code> уже прочитан из массива:</p>
+<pre class="l04-stdout"><code>(cuda-gdb) info locals
+block = 0
+thread = 1
+i = 1
+x = 1
+result = &lt;optimized out&gt;</code></pre>
+<p>Здесь <code>&lt;optimized out&gt;</code> означает, что отладчик пока не может показать значение <code>result</code>: строка с его вычислением ещё не выполнена. Через <code>print</code> можно посмотреть отдельную переменную или вычислить выражение для этого потока. Сравним целый делитель <code>2</code> и вещественный <code>2.0f</code> на одном входе:</p>
+<pre class="l04-stdout"><code>(cuda-gdb) print i
+$1 = 1
+(cuda-gdb) print x
+$2 = 1
+(cuda-gdb) print x / 2
+$3 = 0
+(cuda-gdb) print x / 2.0f
+$4 = 0.5</code></pre>
+<p>Теперь <code>next</code> выполняет деление и останавливается на следующей строке. Шаг в ядре двигает активные потоки выбранного варпа, а <code>print</code> показывает значение конкретного потока в фокусе. Посмотрим <code>result</code>, пока запись в <code>output</code> ещё не сделана:</p>
+<pre class="l04-stdout"><code>(cuda-gdb) next
+28	    output[i] = result;
+(cuda-gdb) print result
+$5 = 0</code></pre>
+<p>Снова смотрим локальные переменные после <code>next</code>:</p>
+<pre class="l04-stdout"><code>(cuda-gdb) info locals
+block = 0
+thread = 1
+i = 1
+x = 1
+result = 0</code></pre>
+<p>Поток и вход те же, но теперь <code>result</code> уже вычислен. Оба операнда в <code>x / 2</code> имеют тип <code>int</code>: деление даёт целый <code>0</code>, и только потом он становится <code>float</code>. Дробь исчезла ещё до записи на GPU и копирования на CPU.</p>
+</section>
+
+<section class="debug-step" id="threads" aria-labelledby="threads-title">
+<h2 id="threads-title">3. Сравним блоки и соседние потоки</h2>
+<p><code>info cuda threads</code> показывает доступные потоки и строки, на которых они остановлены. <code>cuda block 1 thread 1</code> меняет <em>фокус</em> — поток, для которого отладчик показывает значения. Это не шаг: новый поток в нашем сеансе ещё на строке 27, поэтому сравниваем выражения, а не ещё не вычисленный <code>result</code>.</p>
+<pre class="l04-command"><code>info cuda threads
+cuda block 1 thread 1</code></pre>
+<pre class="l04-stdout"><code>27	    const float result = x / 2;
+(cuda-gdb) print i
+$6 = 65
+(cuda-gdb) print x / 2
+$7 = 32
+(cuda-gdb) print x / 2.0f
+$8 = 32.5</code></pre>
+<p>Поток 1 блока 1 обрабатывает уже элемент 65, но снова теряет 0,5. Команда <code>cuda thread 33</code> оставляет блок 1 и выбирает поток в его втором варпе. Там на входе 97 получаем <code>48</code> вместо <code>48.5</code>. У соседа, потока 32, вход 96 и оба выражения дают <code>48</code>.</p>
+<pre class="l04-command"><code>cuda thread 33
+print i
+print x / 2
+print x / 2.0f
+cuda thread 32
+print i
+print x / 2
+print x / 2.0f</code></pre>
+<p>Доступные потоки и их строки могут отличаться от сеанса к сеансу. Если нужного потока нет или он ещё не дошёл до чтения входа, повторим запуск с его координатами в условии точки останова.</p>
+
+<h3 id="continue-to-cpu">От ядра сразу к сверке на CPU</h3>
+<p><code>next</code> нужен, чтобы выполнить текущую строку и остановиться на следующей. Если текущая строка вызывает функцию, <code>next</code> не заходит внутрь, а <code>step</code> может зайти. Чтобы не шагать через остаток ядра и копирование, ставим точку на <a href="#halve-line-63">начале сверки в <code>main</code></a> и вводим <code>continue</code>. Он возобновляет выполнение до следующей сработавшей точки останова, другой причины остановки или конца программы. Точку 2 в ядре отключаем, чтобы не вернуться к делению:</p>
+<pre class="l04-command"><code>disable 2
+break example.cu:63
+continue</code></pre>
+<pre class="l04-stdout"><code>63	    for (int i = 0; i &lt; kCount; ++i) {
+(cuda-gdb) print output[1]
+$15 = 0</code></pre>
+<p>Теперь мы на CPU. <code>output[1]</code> уже скопирован с GPU и всё ещё равен нулю. Чтобы больше не останавливаться на этой строке, отключаем точку 3 через <code>disable 3</code> и ещё раз вводим <code>continue</code>. Получаем итог полной сверки: 96 расхождений.</p>
+
+<h3 id="trace">Те же сравнения через <code>printf</code></h3>
+<p>Выходим из отладчика через <code>quit</code>. В обычном запуске <code>--trace</code> включает <a href="#halve-line-30">пять строк из самого ядра</a>, уже с вычисленными результатами:</p>
+<pre class="l04-command"><code>./halve --trace</code></pre>
+<pre class="l04-stdout"><code>block=2 thread=1 i=129 input=129 result=64.0
+block=0 thread=1 i=1 input=1 result=0.0
+block=1 thread=1 i=65 input=65 result=32.0
+block=1 thread=32 i=96 input=96 result=48.0
+block=1 thread=33 i=97 input=97 result=48.0</code></pre>
+<p><code>print</code> в отладчике показывает выражение для одного остановленного потока. <code>printf</code> печатает из нескольких потоков без остановки в отладчике. Строки сопоставляем по <code>block</code> и <code>thread</code>, а не по порядку вывода. Потоки 32 и 33 записали одинаковые 48, хотя входы отличаются на единицу.</p>
+</section>
+
+<section class="debug-step" id="by-value" aria-labelledby="by-value-title">
+<h2 id="by-value-title">4. Поймаем ошибку без номера потока</h2>
+<p>В новом сеансе <code>cuda-gdb -q ./halve</code> сначала снова останавливаемся на входе в ядро. Затем ставим точку на <a href="#halve-line-28">строке записи</a>, где <code>result</code> уже вычислен. Теперь условие — не «поток 1», а «посчитали не то». Проверка на нечётность нашла бы входы и после исправления; здесь сравниваем именно ответ.</p>
+<pre class="l04-command"><code>set cuda break_on_launch application
+run
+set cuda break_on_launch none
+break example.cu:28 if result != x / 2.0f
+continue</code></pre>
+<pre class="l04-stdout"><code>28	    output[i] = result;
+(cuda-gdb) print i
+$1 = 1
+(cuda-gdb) print x
+$2 = 1
+(cuda-gdb) print result
+$3 = 0
+(cuda-gdb) print x / 2.0f
+$4 = 0.5</code></pre>
+<p>В этом сеансе снова попался вход 1. В другом запуске может первым остановиться другой поток: CPU перебирает массив по индексам, а блоки GPU не обязаны идти в таком порядке. Чтобы закончить сеанс, можно отключить точку (<code>disable 1</code>), продолжить до итога (<code>continue</code>) и выйти (<code>quit</code>).</p>
+</section>
+
+<section class="debug-step" id="fix" aria-labelledby="fix-title">
+<h2 id="fix-title">5. Меняем делитель и снова сверяем весь массив</h2>
+<p>На <a href="#halve-line-27">строке 27</a> заменяем <code>2</code> на <code>2.0f</code>. Теперь <code>x</code> преобразуется в <code>float</code> <em>до</em> деления. Пересобираем и проверяем все 192 ответа:</p>
+<pre class="l04-command"><code>nvcc -g -G -arch=sm_75 example.cu -o halve
+./halve</code></pre>
+<pre class="l04-stdout"><code>Checked 192 elements: 0 mismatches - PASS</code></pre>
+<p>Снова открываем отладчик и повторяем <a href="#by-value">остановку по неверному значению</a>. После <code>continue</code> программа доходит до <code>PASS</code>, а точка на строке 28 не срабатывает.</p>
+<p><a href="../sanitizer/#memcheck">Memcheck</a> в этом примере не нашёл ошибок доступа и до исправления. Неверный ответ нашла сверка, а CUDA-GDB показал, на какой строке он появился.</p>
+</section>
+</article>
+<footer><nav class="lesson-nav" aria-label="Навигация лекции"><a href="../compute/index.html">← Nsight Compute</a><a href="#code">К листингу ↑</a><a href="../index.html">К оглавлению лекции 06 →</a></nav></footer>
+<div class="line-tip" id="line-tip" aria-hidden="true" hidden><strong></strong><dl><dt>Что?</dt><dd data-field="what"></dd><dt>Как?</dt><dd data-field="how"></dd><dt>Зачем?</dt><dd data-field="why"></dd></dl></div>
+<script src="../../03-memory/lesson.js"></script>
+</main></body></html>

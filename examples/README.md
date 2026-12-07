@@ -1,6 +1,6 @@
 # CUDA: отладка и профилирование
 
-Самостоятельные примеры для Compute Sanitizer, Nsight Systems и Nsight Compute.
+Самостоятельные примеры для Compute Sanitizer, Nsight Systems, Nsight Compute и CUDA-GDB.
 Канонические исходники и команды лежат рядом в папках случаев.
 
 ## Оглавление
@@ -29,6 +29,11 @@
 4. [`global_memory`](compute/global_memory/README.md) — адреса warp, сектора на запрос
    и отдельный счётчик трафика DRAM.
 5. [`matmul`](compute/matmul/README.md) — пример быстрого FP32 GEMM и сравнение с cuBLAS.
+
+### CUDA-GDB
+
+- [`integer_division`](cuda-gdb/integer_division/README.md) — от первого неверного
+  результата к значению в конкретном потоке. Отладочную сборку запускаем отдельно.
 
 ## Общая сборка CUDA-примеров
 
