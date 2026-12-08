@@ -1,0 +1,3 @@
+Bank conflict test, iterations/thread: 4096
+Stride 32: 0.191456 ms
+Stride 33: 0.023168 ms

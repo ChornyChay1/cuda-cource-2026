@@ -1,0 +1,144 @@
+
+=== 256x256 * 256x256, tile=8, warmup=1, repeat=30 ===
+M: 256, K: 256, N: 256
+Tile: 8 x 8, warmup: 1, repeat: 30
+Naive: 0.0450 ms, 745.5215 GFLOP/s
+Tiled: 0.0416 ms, 806.2868 GFLOP/s
+cuBLAS SGEMM: 0.0165 ms, 2028.1935 GFLOP/s
+H2D (A and B): 0.1731 ms
+D2H (selected C): 0.0907 ms
+Shared memory: 512 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 256x256 * 256x256, tile=16, warmup=1, repeat=30 ===
+M: 256, K: 256, N: 256
+Tile: 16 x 16, warmup: 1, repeat: 30
+Naive: 0.0450 ms, 745.5215 GFLOP/s
+Tiled: 0.0301 ms, 1115.5064 GFLOP/s
+cuBLAS SGEMM: 0.0169 ms, 1980.3134 GFLOP/s
+H2D (A and B): 0.2081 ms
+D2H (selected C): 0.0806 ms
+Shared memory: 2048 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 256x256 * 256x256, tile=32, warmup=1, repeat=30 ===
+M: 256, K: 256, N: 256
+Tile: 32 x 32, warmup: 1, repeat: 30
+Naive: 0.0451 ms, 744.7273 GFLOP/s
+Tiled: 0.0267 ms, 1255.0281 GFLOP/s
+cuBLAS SGEMM: 0.0194 ms, 1728.8971 GFLOP/s
+H2D (A and B): 0.2007 ms
+D2H (selected C): 0.0847 ms
+Shared memory: 8192 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 512x512 * 512x512, tile=8, warmup=1, repeat=30 ===
+M: 512, K: 512, N: 512
+Tile: 8 x 8, warmup: 1, repeat: 30
+Naive: 0.3231 ms, 830.7609 GFLOP/s
+Tiled: 0.2715 ms, 988.5815 GFLOP/s
+cuBLAS SGEMM: 0.0458 ms, 5864.1088 GFLOP/s
+H2D (A and B): 0.6988 ms
+D2H (selected C): 0.3089 ms
+Shared memory: 512 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 512x512 * 512x512, tile=16, warmup=1, repeat=30 ===
+M: 512, K: 512, N: 512
+Tile: 16 x 16, warmup: 1, repeat: 30
+Naive: 0.3215 ms, 834.8535 GFLOP/s
+Tiled: 0.1785 ms, 1503.7389 GFLOP/s
+cuBLAS SGEMM: 0.0450 ms, 5964.1721 GFLOP/s
+H2D (A and B): 0.7189 ms
+D2H (selected C): 0.3198 ms
+Shared memory: 2048 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 512x512 * 512x512, tile=32, warmup=1, repeat=30 ===
+M: 512, K: 512, N: 512
+Tile: 32 x 32, warmup: 1, repeat: 30
+Naive: 0.3174 ms, 845.7111 GFLOP/s
+Tiled: 0.1688 ms, 1589.9560 GFLOP/s
+cuBLAS SGEMM: 0.0449 ms, 5974.7921 GFLOP/s
+H2D (A and B): 0.6999 ms
+D2H (selected C): 0.3089 ms
+Shared memory: 8192 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 1024x1024 * 1024x1024, tile=8, warmup=1, repeat=30 ===
+M: 1024, K: 1024, N: 1024
+Tile: 8 x 8, warmup: 1, repeat: 30
+Naive: 2.3807 ms, 902.0252 GFLOP/s
+Tiled: 2.0460 ms, 1049.6256 GFLOP/s
+cuBLAS SGEMM: 0.2105 ms, 10200.4657 GFLOP/s
+H2D (A and B): 2.0986 ms
+D2H (selected C): 0.9225 ms
+Shared memory: 512 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0001/0.0001/0.0000
+Validation: OK
+
+=== 1024x1024 * 1024x1024, tile=16, warmup=1, repeat=30 ===
+M: 1024, K: 1024, N: 1024
+Tile: 16 x 16, warmup: 1, repeat: 30
+Naive: 1.7695 ms, 1213.6296 GFLOP/s
+Tiled: 1.0575 ms, 2030.6792 GFLOP/s
+cuBLAS SGEMM: 0.1679 ms, 12789.9490 GFLOP/s
+H2D (A and B): 2.0537 ms
+D2H (selected C): 0.9064 ms
+Shared memory: 2048 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0001/0.0001/0.0000
+Validation: OK
+
+=== 1024x1024 * 1024x1024, tile=32, warmup=1, repeat=30 ===
+M: 1024, K: 1024, N: 1024
+Tile: 32 x 32, warmup: 1, repeat: 30
+Naive: 1.7680 ms, 1214.6180 GFLOP/s
+Tiled: 1.0007 ms, 2145.9728 GFLOP/s
+cuBLAS SGEMM: 0.1678 ms, 12797.2665 GFLOP/s
+H2D (A and B): 2.0602 ms
+D2H (selected C): 0.9228 ms
+Shared memory: 8192 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0001/0.0001/0.0000
+Validation: OK
+
+=== 513x257 * 257x769, tile=8, warmup=1, repeat=30 ===
+M: 513, K: 257, N: 769
+Tile: 8 x 8, warmup: 1, repeat: 30
+Naive: 0.1961 ms, 1033.7887 GFLOP/s
+Tiled: 0.1602 ms, 1265.4235 GFLOP/s
+cuBLAS SGEMM: 0.0307 ms, 6604.0732 GFLOP/s
+H2D (A and B): 0.4660 ms
+D2H (selected C): 0.3992 ms
+Shared memory: 512 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 513x257 * 257x769, tile=16, warmup=1, repeat=30 ===
+M: 513, K: 257, N: 769
+Tile: 16 x 16, warmup: 1, repeat: 30
+Naive: 0.1966 ms, 1031.3489 GFLOP/s
+Tiled: 0.1104 ms, 1837.4970 GFLOP/s
+cuBLAS SGEMM: 0.0307 ms, 6600.6336 GFLOP/s
+H2D (A and B): 0.4433 ms
+D2H (selected C): 0.3939 ms
+Shared memory: 2048 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
+
+=== 513x257 * 257x769, tile=32, warmup=1, repeat=30 ===
+M: 513, K: 257, N: 769
+Tile: 32 x 32, warmup: 1, repeat: 30
+Naive: 0.2653 ms, 764.3215 GFLOP/s
+Tiled: 0.1488 ms, 1363.1511 GFLOP/s
+cuBLAS SGEMM: 0.0393 ms, 5155.9055 GFLOP/s
+H2D (A and B): 0.4483 ms
+D2H (selected C): 0.3881 ms
+Shared memory: 8192 bytes/block
+Max abs error (naive/tiled/cuBLAS): 0.0000/0.0000/0.0000
+Validation: OK
