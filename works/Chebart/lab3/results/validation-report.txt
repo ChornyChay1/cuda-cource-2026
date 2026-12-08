@@ -1,0 +1,9 @@
+NPP, блок 32×8. Допуск внутри изображения 5, на рамке 0.
+Вход	Сравнений	Макс. ошибка	Отличий	Превышений
+constant.png	8	0	0	0
+step.png	8	0	0	0
+example_3x3.png	8	0	0	0
+partial_blocks.png	8	0	0	0
+small_height.png	8	0	0	0
+small_width.png	8	0	0	0
+ferrari_f40.png	8	0	0	0
