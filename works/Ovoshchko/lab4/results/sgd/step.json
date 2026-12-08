@@ -1,0 +1,22 @@
+{
+  "reference": "PyTorch 2.11.0 CPU",
+  "samples": 5,
+  "learning_rate": 0.0500000007,
+  "relative_tolerance": 0.0001,
+  "absolute_tolerance": 2e-06,
+  "predictions_max_abs_error": 8.940696716308594e-08,
+  "loss_max_abs_error": 1.1920928955078125e-07,
+  "gradients_max_abs_error": 1.1920928955078125e-07,
+  "updated_max_abs_error": 5.960464477539063e-08,
+  "hidden_gradient_w1[3]": -0.174119055,
+  "finite_differences": {
+    "step": 0.00100000005,
+    "absolute_tolerance": 0.0005,
+    "absolute_errors": {
+      "w1[3]": 9.990000000015264e-07,
+      "b1[4]": 3.740199999999194e-05,
+      "w2[5]": 2.384000000021924e-06,
+      "b2": 1.5646000000035798e-05
+    }
+  }
+}

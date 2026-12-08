@@ -1,0 +1,6 @@
+*.nsys-rep
+*.qdrep
+*.qdstrm
+*.sqlite
+*.sqlite-*
+/predictions.txt

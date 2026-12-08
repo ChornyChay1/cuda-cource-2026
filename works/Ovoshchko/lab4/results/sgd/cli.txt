@@ -1,0 +1,2 @@
+Test MSE 0.006954, limit 0.100000
+CLI checks passed

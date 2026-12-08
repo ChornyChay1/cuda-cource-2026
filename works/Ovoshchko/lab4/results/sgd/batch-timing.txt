@@ -1,0 +1,15 @@
+input=data/train.txt epochs=300 warmup_epochs=1
+run=1 batch=16 timed_steps=897 full_ms=550.752 training_ms=61.843
+run=1 batch=32 timed_steps=598 full_ms=555.308 training_ms=43.760
+run=2 batch=16 timed_steps=897 full_ms=581.490 training_ms=66.576
+run=2 batch=32 timed_steps=598 full_ms=572.468 training_ms=49.113
+run=3 batch=16 timed_steps=897 full_ms=556.941 training_ms=61.719
+run=3 batch=32 timed_steps=598 full_ms=533.581 training_ms=42.723
+run=4 batch=16 timed_steps=897 full_ms=560.568 training_ms=63.438
+run=4 batch=32 timed_steps=598 full_ms=543.233 training_ms=42.527
+run=5 batch=16 timed_steps=897 full_ms=581.170 training_ms=67.617
+run=5 batch=32 timed_steps=598 full_ms=542.069 training_ms=43.412
+
+ batch   median full (ms)   median training (ms)   median step (us)
+    16            560.568                 63.438             70.722
+    32            543.233                 43.412             72.595

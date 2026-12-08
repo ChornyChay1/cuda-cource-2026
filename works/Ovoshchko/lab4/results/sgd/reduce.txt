@@ -1,0 +1,7 @@
+n=1 mse=0.125 thrust_mean=0.125 abs_error=0
+n=37 mse=0.702702701 thrust_mean=0.702702703 abs_error=1.61093638e-09
+n=256 mse=0.744140625 thrust_mean=0.744140625 abs_error=0
+n=257 mse=0.743190646 thrust_mean=0.743190661 abs_error=1.53070294e-08
+n=513 mse=0.746588707 thrust_mean=0.746588694 abs_error=1.30130998e-08
+n=2049 mse=1.49781668 thrust_mean=1.49781676 abs_error=7.47531814e-08
+Reduce checks passed

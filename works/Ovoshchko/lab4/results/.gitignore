@@ -1,0 +1,15 @@
+/step.json
+/reduce.txt
+/learning/
+/optimized/
+/batch-timing.txt
+/local/
+/sgd/*
+!/sgd/batch-timing.txt
+!/sgd/batch-timing-from-chat.md
+!/sgd/cli.txt
+!/sgd/step.json
+!/sgd/reduce.txt
+!/sgd/learning/
+/sgd/learning/*
+!/sgd/learning/metrics.json
