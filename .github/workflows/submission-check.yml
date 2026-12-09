@@ -129,13 +129,29 @@ jobs:
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/submission-tools"
           "$RUNNER_TEMP/submission-tools/bin/python" -m pip install --quiet --disable-pip-version-check --index-url https://pypi.org/simple --require-hashes -r lab-runner/.ci/requirements.txt
           printf '%s\n' "$RUNNER_TEMP/submission-tools/bin" >> "$GITHUB_PATH"
-      - name: Подготовить изолированный анализатор C++/CUDA
+      - name: Загрузить готовый анализатор C++/CUDA
+        id: lint_image
+        env:
+          GH_TOKEN: ${{ secrets.LAB_RUNNER_READ_TOKEN }}
         run: |
-          log="$RUNNER_TEMP/submission-lint-build.log"
-          if ! docker build --file lab-runner/infra/submission-lint/Dockerfile --tag course-submission-lint:local lab-runner > "$log" 2>&1; then
-            tail -n 80 "$log"
+          lock=course/.github/submission-lint-image.lock
+          [[ -f "$lock" && ! -L "$lock" ]]
+          pin=$(<"$lock")
+          if [[ ! "$pin" =~ ^(submission-lint-[1-9][0-9]*-[1-9][0-9]*)\ ([0-9a-f]{64})$ ]]; then
+            echo 'Некорректный пин образа анализатора.' >&2
             exit 1
           fi
+          tag=${BASH_REMATCH[1]}
+          checksum=${BASH_REMATCH[2]}
+          tmp_dir=$(mktemp -d "$RUNNER_TEMP/submission-lint.XXXXXX")
+          trap 'rm -rf -- "$tmp_dir"' EXIT
+          archive="$tmp_dir/submission-lint.tar.gz"
+          gh release download "$tag" --repo comiam/cuda-cource-lab-runner \
+            --pattern submission-lint.tar.gz --output "$archive"
+          unset GH_TOKEN
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+          docker load --input "$archive"
+          docker image inspect submission-lint:ci >/dev/null
       - name: Проверить структуру, оформление и стиль
         id: check
         env:
@@ -144,7 +160,7 @@ jobs:
           FINGERPRINT: ${{ needs.pending.outputs.fingerprint }}
         run: |
           mkdir -p .ci-result
-          python -m tools.submission_check ci --pr-number "$PR_NUMBER" --expected-head-sha "$HEAD_SHA" --expected-fingerprint "$FINGERPRINT" --trusted-root course --semantic-image course-submission-lint:local --output .ci-result/result.json
+          python -m tools.submission_check ci --pr-number "$PR_NUMBER" --expected-head-sha "$HEAD_SHA" --expected-fingerprint "$FINGERPRINT" --trusted-root course --semantic-image submission-lint:ci --output .ci-result/result.json
       - name: Сохранить результат проверки
         if: ${{ always() && steps.verify_runner.outcome == 'success' && steps.check.outcome != 'skipped' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
