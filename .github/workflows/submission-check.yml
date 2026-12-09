@@ -41,8 +41,6 @@ jobs:
           github.event.comment.user.id == github.event.repository.owner.id))) }}
     timeout-minutes: 10
     runs-on: ubuntu-24.04
-    container:
-      image: docker.io/library/ubuntu:24.04@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec
     defaults:
       run:
         shell: bash
@@ -55,20 +53,6 @@ jobs:
       head_sha: ${{ steps.pending.outputs.head_sha }}
       fingerprint: ${{ steps.pending.outputs.fingerprint }}
     steps:
-      - &install_base
-        name: Установить системные пакеты
-        shell: sh
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          log="$RUNNER_TEMP/apt.log"
-          if ! {
-            apt-get update &&
-            apt-get install --yes --no-install-recommends ca-certificates git python3 libstdc++6
-          } > "$log" 2>&1; then
-            cat "$log"
-            exit 1
-          fi
       - &course_checkout
         name: Получить код курса
         id: course_checkout
@@ -179,8 +163,6 @@ jobs:
         (github.event_name == 'pull_request_target' || needs.pending.outputs.admitted == 'true') }}
     needs: [pending, validate]
     runs-on: ubuntu-24.04
-    container:
-      image: docker.io/library/ubuntu:24.04@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec
     defaults:
       run:
         shell: bash
@@ -190,7 +172,6 @@ jobs:
       actions: read
       statuses: write
     steps:
-      - *install_base
       - *course_checkout
       - *runner_pin
       - *runner_checkout
@@ -220,3 +201,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           VALIDATION_OUTCOME: ${{ steps.artifacts.outputs.submission_result_outcome || needs.validate.result }}
         run: python3 -m tools.submission_check.report finish --pr-number "$PR_NUMBER" --state-file .ci-state/state.json --result-file .ci-result/result.json --validation-outcome "$VALIDATION_OUTCOME"
+      - name: Сообщить о сбое подготовки в PR
+        if: ${{ always() && needs.pending.result == 'failure' && steps.course_checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARED_HEAD: ${{ needs.pending.outputs.head_sha }}
+          PREPARED_FINGERPRINT: ${{ needs.pending.outputs.fingerprint }}
+        run: |
+          [[ $(git -C course rev-parse HEAD) == "$CI_TRUSTED_SHA" ]]
+          /usr/bin/python3.12 -I course/.github/ci/static_status.py
