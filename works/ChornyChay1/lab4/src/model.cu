@@ -65,6 +65,57 @@ __global__ void ReduceSums(const float* input, int count, float* sums,
   SumBlock(i < count ? input[i] : 0.0f, sums, scale);
 }
 
+#ifdef LAB4_SHARED_GRAD
+constexpr int gradient_channels = 4;
+constexpr int gradient_rows = 32;
+constexpr int gradient_threads = gradient_channels * gradient_rows;
+
+__global__ void SharedFirstLayerGrad(const float* x, const float* dz,
+                                    int count, float* dw, float* db) {
+  __shared__ float tile_x[gradient_rows];
+  __shared__ float weight_sums[gradient_threads];
+  __shared__ float bias_sums[gradient_threads];
+
+  const int tx = threadIdx.x;
+  const int row = tx / gradient_channels;
+  const int channel = blockIdx.x * gradient_channels + tx % gradient_channels;
+  float weight_sum = 0.0f;
+  float bias_sum = 0.0f;
+
+  for (int begin = 0; begin < count; begin += gradient_rows) {
+    if (tx < gradient_rows) {
+      tile_x[tx] = begin + tx < count ? x[begin + tx] : 0.0f;
+    }
+    __syncthreads();
+
+    const int sample = begin + row;
+    if (sample < count) {
+      const float value = dz[sample * hidden_size + channel];
+      weight_sum += value * tile_x[row];
+      bias_sum += value;
+    }
+    __syncthreads();
+  }
+
+  weight_sums[tx] = weight_sum;
+  bias_sums[tx] = bias_sum;
+  __syncthreads();
+
+  // Reduce across sample rows, keeping the four channels independent.
+  for (int step = gradient_threads / 2; step >= gradient_channels; step /= 2) {
+    if (tx < step) {
+      weight_sums[tx] += weight_sums[tx + step];
+      bias_sums[tx] += bias_sums[tx + step];
+    }
+    __syncthreads();
+  }
+  if (tx < gradient_channels) {
+    dw[channel] = weight_sums[tx];
+    db[channel] = bias_sums[tx];
+  }
+}
+#endif
+
 __global__ void SgdMap(float* parameters, const float* gradients, float lr) {
   const int i = threadIdx.x;
   parameters[i] -= lr * gradients[i];
@@ -225,10 +276,16 @@ void Model::Backward(const float* x, int count) {
                                    hidden.data, hidden_desc, hidden_grad.data,
                                    hidden_desc, pre_activation.data, &zero,
                                    hidden_desc, pre_activation_grad.data));
+#ifdef LAB4_SHARED_GRAD
+  SharedFirstLayerGrad<<<hidden_size / gradient_channels, gradient_threads>>>(
+      x, pre_activation_grad.data, count, grad + w1, grad + b1);
+  CheckCuda(cudaGetLastError());
+#else
   CheckBlas(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, hidden_size, 1, count,
                         &one, pre_activation_grad.data, hidden_size, x, 1,
                         &zero, grad + w1, hidden_size));
   BiasGradient(pre_activation_grad.data, hidden_size, count, grad + b1);
+#endif
 }
 
 void Model::Update(float lr) {
