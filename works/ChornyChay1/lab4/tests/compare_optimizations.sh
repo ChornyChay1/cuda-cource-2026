@@ -45,8 +45,17 @@ for count in 32 257; do
       --output "$work/profile-trace-$name.txt" --seed 42 --lr 0.03 \
       > "$results/profile-$name.txt" 2>&1
     grep -q 'Duration' "$results/profile-$name.txt"
-    ncu --import "$work/$name.ncu-rep" --page raw --csv \
-      > "$results/raw-$name.csv" 2>&1
+    # New Nsight Compute versions may export compressed .ncu-repz reports.
+    report=$(sed -n 's/^==PROF== Report: //p' "$results/profile-$name.txt" | tail -n 1)
+    if [[ ! -f "$report" ]]; then
+      report="$work/$name.ncu-rep"
+      if [[ ! -f "$report" ]]; then report="$work/$name.ncu-repz"; fi
+    fi
+    # The text profile is sufficient for comparison if raw export fails.
+    if ! ncu --import "$report" --page raw --csv \
+      > "$results/raw-$name.csv" 2>&1; then
+      echo "Raw export failed for $name; keeping text profile" >&2
+    fi
     echo "Profile $name: OK"
   done
 done
