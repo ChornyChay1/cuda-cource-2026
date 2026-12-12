@@ -28,33 +28,41 @@ __global__ void AddBias(float* values, const float* bias, int channels,
   }
 }
 
-__global__ void LossMap(const float* prediction, const float* target,
-                        float* squared_error, float* gradient, int count) {
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count) {
-    const float error = prediction[i] - target[i];
-    squared_error[i] = error * error;
-    gradient[i] = (2.0f / count) * error;
-  }
-}
-
-__global__ void BlockSum(const float* input, int count, float* sums,
-                         float scale) {
+__device__ void SumBlock(float value, float* sums, float scale) {
   __shared__ float tile[block_size];
-  const int lane = threadIdx.x;
-  const int i = blockIdx.x * blockDim.x + lane;
-  tile[lane] = i < count ? input[i] : 0.0f;
+  const int tx = threadIdx.x;
+  tile[tx] = value;
   __syncthreads();
 
   for (int step = block_size / 2; step > 0; step /= 2) {
-    if (lane < step) {
-      tile[lane] += tile[lane + step];
+    if (tx < step) {
+      tile[tx] += tile[tx + step];
     }
     __syncthreads();
   }
-  if (lane == 0) {
+  if (tx == 0) {
     sums[blockIdx.x] = tile[0] * scale;
   }
+}
+
+__global__ void LossMapReduce(const float* prediction, const float* target,
+                              float* gradient, int count, float* sums) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  float error = 0.0f;
+  if (i < count) {
+    error = prediction[i] - target[i];
+    gradient[i] = (2.0f / count) * error;
+  }
+
+  // Threads past the batch contribute zero and still reach every barrier.
+  const float scale = gridDim.x == 1 ? 1.0f / count : 1.0f;
+  SumBlock(error * error, sums, scale);
+}
+
+__global__ void ReduceSums(const float* input, int count, float* sums,
+                           float scale) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  SumBlock(i < count ? input[i] : 0.0f, sums, scale);
 }
 
 __global__ void SgdMap(float* parameters, const float* gradients, float lr) {
@@ -98,16 +106,15 @@ void GpuReduce::Init(int max_count) {
 }
 
 void GpuReduce::Sum(const float* input, int count, float* result, float scale) {
-  float* partial = first.data;
-  while (Blocks(count) > 1) {
+  while (count > block_size) {
+    float* partial = input == first.data ? second.data : first.data;
     const int blocks = Blocks(count);
-    BlockSum<<<blocks, block_size>>>(input, count, partial, 1.0f);
+    ReduceSums<<<blocks, block_size>>>(input, count, partial, 1.0f);
     CheckCuda(cudaGetLastError());
     input = partial;
     count = blocks;
-    partial = partial == first.data ? second.data : first.data;
   }
-  BlockSum<<<1, block_size>>>(input, count, result, scale);
+  ReduceSums<<<1, block_size>>>(input, count, result, scale);
   CheckCuda(cudaGetLastError());
 }
 
@@ -139,7 +146,6 @@ void Model::Init(int capacity) {
   hidden.Allocate(capacity * hidden_size);
   hidden_grad.Allocate(capacity * hidden_size);
   pre_activation_grad.Allocate(capacity * hidden_size);
-  squared_error.Allocate(capacity);
   prediction.Allocate(capacity);
   prediction_grad.Allocate(capacity);
   ones.Allocate(capacity);
@@ -194,10 +200,14 @@ void Model::Forward(const float* x, int count) {
 }
 
 void Model::Loss(const float* y, int count, float* mean_loss) {
-  LossMap<<<Blocks(count), block_size>>>(prediction.data, y, squared_error.data,
-                                         prediction_grad.data, count);
+  const int blocks = Blocks(count);
+  float* sums = blocks == 1 ? mean_loss : reduce.first.data;
+  LossMapReduce<<<blocks, block_size>>>(prediction.data, y,
+                                        prediction_grad.data, count, sums);
   CheckCuda(cudaGetLastError());
-  reduce.Sum(squared_error.data, count, mean_loss, 1.0f / count);
+  if (blocks > 1) {
+    reduce.Sum(sums, blocks, mean_loss, 1.0f / count);
+  }
 }
 
 void Model::Backward(const float* x, int count) {

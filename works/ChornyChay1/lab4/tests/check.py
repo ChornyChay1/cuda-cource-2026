@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 import autograd.numpy as anp
 import numpy as np
 from autograd import grad
-
 from make_data import write_data
 
 
@@ -28,10 +27,10 @@ def predict(params, x):
     return anp.dot(hidden, params[32:48]) + params[48]
 
 
-def check_step(binary, directory):
-    # Targets deliberately differ from sin(x). The step also spans several blocks.
+def check_step(binary, directory, count):
+    # Targets deliberately differ from sin(x).
     rng = np.random.default_rng(80)
-    x = rng.uniform(-3, 3, 513).astype(np.float32)
+    x = rng.uniform(-3, 3, count).astype(np.float32)
     y = (np.cos(x) + 0.3 * x).astype(np.float32)
     source, target = directory / "probe.txt", directory / "trace.txt"
     np.savetxt(source, np.column_stack((x, y)), fmt="%.9g")
@@ -57,7 +56,7 @@ def check_step(binary, directory):
         numerical = (mse(initial + delta) - mse(initial - delta)) / 2e-3
         np.testing.assert_allclose(gradient[index], numerical, atol=2e-4, rtol=2e-4)
     print(
-        "one step + finite differences: OK; max gradient error =",
+        f"one step (n={count}) + finite differences: OK; max gradient error =",
         max(abs(gradient - reference_grad)),
     )
     return initial
@@ -155,7 +154,8 @@ def main():
         directory = Path(tmp)
         check_cli(binary, directory)
         if not args.cli_only:
-            initial = check_step(binary, directory)
+            check_step(binary, directory, 32)
+            initial = check_step(binary, directory, 513)
             check_reduce(binary, directory)
             check_training(binary, directory, initial)
             check_tiny(binary, directory)

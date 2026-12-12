@@ -67,7 +67,6 @@ struct Model {
   DeviceBuffer hidden_grad;
   DeviceBuffer pre_activation_grad;
   DeviceBuffer prediction_grad;
-  DeviceBuffer squared_error;
   DeviceBuffer ones;
   GpuReduce reduce;
 };
