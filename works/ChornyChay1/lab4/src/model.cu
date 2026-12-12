@@ -45,6 +45,17 @@ __device__ void SumBlock(float value, float* sums, float scale) {
   }
 }
 
+#ifdef LAB4_SPLIT_LOSS
+__global__ void LossMap(const float* prediction, const float* target,
+                        float* gradient, int count, float* squared_errors) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < count) {
+    const float error = prediction[i] - target[i];
+    gradient[i] = (2.0f / count) * error;
+    squared_errors[i] = error * error;
+  }
+}
+#else
 __global__ void LossMapReduce(const float* prediction, const float* target,
                               float* gradient, int count, float* sums) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -58,6 +69,7 @@ __global__ void LossMapReduce(const float* prediction, const float* target,
   const float scale = gridDim.x == 1 ? 1.0f / count : 1.0f;
   SumBlock(error * error, sums, scale);
 }
+#endif
 
 __global__ void ReduceSums(const float* input, int count, float* sums,
                            float scale) {
@@ -197,6 +209,9 @@ void Model::Init(int capacity) {
   pre_activation_grad.Allocate(capacity * hidden_size);
   prediction.Allocate(capacity);
   prediction_grad.Allocate(capacity);
+#ifdef LAB4_SPLIT_LOSS
+  squared_errors.Allocate(capacity);
+#endif
   ones.Allocate(capacity);
   const std::vector<float> host_ones(capacity, 1.0f);
   ones.Upload(host_ones.data(), capacity);
@@ -250,6 +265,12 @@ void Model::Forward(const float* x, int count) {
 
 void Model::Loss(const float* y, int count, float* mean_loss) {
   const int blocks = Blocks(count);
+#ifdef LAB4_SPLIT_LOSS
+  LossMap<<<blocks, block_size>>>(prediction.data, y, prediction_grad.data,
+                                  count, squared_errors.data);
+  CheckCuda(cudaGetLastError());
+  reduce.Sum(squared_errors.data, count, mean_loss, 1.0f / count);
+#else
   float* sums = blocks == 1 ? mean_loss : reduce.first.data;
   LossMapReduce<<<blocks, block_size>>>(prediction.data, y,
                                         prediction_grad.data, count, sums);
@@ -257,6 +278,7 @@ void Model::Loss(const float* y, int count, float* mean_loss) {
   if (blocks > 1) {
     reduce.Sum(sums, blocks, mean_loss, 1.0f / count);
   }
+#endif
 }
 
 void Model::Backward(const float* x, int count) {
