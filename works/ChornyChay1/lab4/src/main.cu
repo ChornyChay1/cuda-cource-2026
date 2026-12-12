@@ -24,11 +24,15 @@ struct InputError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+enum class Mode { kEval, kTrain, kStep, kReduce };
+
+constexpr int max_batch_size = std::numeric_limits<int>::max() / hidden_size;
+
 struct Options {
   std::string input;
   std::string output;
   std::string validation;
-  std::string mode = "eval";
+  Mode mode = Mode::kEval;
   int epochs = 600;
   int batch = 32;
   int seed = 42;
@@ -80,6 +84,22 @@ void PrintHelp() {
          "  --mode reduce: read one number per line and write their GPU sum.\n";
 }
 
+Mode ParseMode(const std::string& value) {
+  if (value == "eval") {
+    return Mode::kEval;
+  }
+  if (value == "train") {
+    return Mode::kTrain;
+  }
+  if (value == "step") {
+    return Mode::kStep;
+  }
+  if (value == "reduce") {
+    return Mode::kReduce;
+  }
+  throw InputError("Unknown mode: " + value);
+}
+
 void SetOption(Options& options, const std::string& flag,
                const std::string& value) {
   if (flag == "--input") {
@@ -87,7 +107,7 @@ void SetOption(Options& options, const std::string& flag,
   } else if (flag == "--output") {
     options.output = value;
   } else if (flag == "--mode") {
-    options.mode = value;
+    options.mode = ParseMode(value);
   } else if (flag == "--val") {
     options.validation = value;
   } else if (flag == "--epochs") {
@@ -111,20 +131,19 @@ Options ParseOptions(int argc, char** argv) {
   Options options;
   for (int i = 1; i < argc; i += 2) {
     const std::string flag = argv[i];
-    if (i + 1 >= argc || std::string(argv[i + 1]).empty() ||
-        std::string(argv[i + 1]).compare(0, 2, "--") == 0) {
+    if (i + 1 == argc) {
       throw InputError("Missing value for " + flag);
     }
-    SetOption(options, flag, argv[i + 1]);
+    const std::string value = argv[i + 1];
+    if (value.empty() || value.compare(0, 2, "--") == 0) {
+      throw InputError("Missing value for " + flag);
+    }
+    SetOption(options, flag, value);
   }
   if (options.input.empty() || options.output.empty()) {
     throw InputError("--input and --output are required");
   }
-  if (options.mode != "train" && options.mode != "eval" &&
-      options.mode != "step" && options.mode != "reduce") {
-    throw InputError("Unknown mode: " + options.mode);
-  }
-  if (options.batch > std::numeric_limits<int>::max() / hidden_size) {
+  if (options.batch > max_batch_size) {
     throw InputError("Batch is too large");
   }
   return options;
@@ -268,7 +287,8 @@ double Mse(const std::vector<float>& predictions,
            const std::vector<float>& targets) {
   double sum = 0;
   for (std::size_t i = 0; i < targets.size(); ++i) {
-    const double error = predictions[i] - double(targets[i]);
+    const double target = targets[i];
+    const double error = predictions[i] - target;
     sum += error * error;
   }
   return sum / targets.size();
@@ -342,7 +362,8 @@ double TrainEpoch(Model& model, const GpuData& data, const Options& options,
   double sum = 0;
   for (int i = 0; i < batches; ++i) {
     const int count = std::min(options.batch, data.count - i * options.batch);
-    sum += double(host_losses[i]) * count;
+    const double batch_mse = host_losses[i];
+    sum += batch_mse * count;
   }
   return sum / data.count;
 }
@@ -379,8 +400,8 @@ void Fit(Model& model, const Options& options, const GpuData& train,
       LogEpoch(epoch + 1, loss, model, val, validation, options.batch);
     }
   }
-  std::cout << "updates=" << 1LL * batches * options.epochs
-            << " steady_updates=" << 1LL * batches * (options.epochs - 1)
+  const long long updates = 1LL * batches * options.epochs;
+  std::cout << "updates=" << updates << " steady_updates=" << updates - batches
             << " steady_ms=" << steady_ms << '\n';
 }
 
@@ -430,12 +451,12 @@ void WriteTraceRow(std::ofstream& file, const std::vector<float>& values) {
 
 void RunStep(const Options& options) {
   Samples samples = ReadSamples(options.input, true);
+  if (samples.x.size() > max_batch_size) {
+    throw InputError("Step input too large");
+  }
   ScaleInput(samples.x);
   GpuData data;
   data.Upload(samples);
-  if (data.count > std::numeric_limits<int>::max() / hidden_size) {
-    throw InputError("Step input too large");
-  }
   Model model;
   model.Init(data.count);
   const auto initial = InitWeights(options.seed);
@@ -485,11 +506,11 @@ int main(int argc, char** argv) {
       return 0;
     }
     const Options options = ParseOptions(argc, argv);
-    if (options.mode == "train") {
+    if (options.mode == Mode::kTrain) {
       RunTrain(options);
-    } else if (options.mode == "step") {
+    } else if (options.mode == Mode::kStep) {
       RunStep(options);
-    } else if (options.mode == "reduce") {
+    } else if (options.mode == Mode::kReduce) {
       RunReduce(options);
     } else {
       RunEval(options);

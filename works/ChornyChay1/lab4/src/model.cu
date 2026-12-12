@@ -67,9 +67,7 @@ __global__ void ReduceSums(const float* input, int count, float* sums,
 
 __global__ void SgdMap(float* parameters, const float* gradients, float lr) {
   const int i = threadIdx.x;
-  if (i < parameter_count) {
-    parameters[i] -= lr * gradients[i];
-  }
+  parameters[i] -= lr * gradients[i];
 }
 
 }  // namespace
@@ -234,6 +232,6 @@ void Model::Backward(const float* x, int count) {
 }
 
 void Model::Update(float lr) {
-  SgdMap<<<1, 64>>>(parameters.data, gradients.data, lr);
+  SgdMap<<<1, parameter_count>>>(parameters.data, gradients.data, lr);
   CheckCuda(cudaGetLastError());
 }
