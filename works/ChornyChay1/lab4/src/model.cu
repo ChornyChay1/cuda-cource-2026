@@ -1,0 +1,229 @@
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "model.h"
+
+namespace {
+
+void CheckBlas(cublasStatus_t status) {
+  if (status != CUBLAS_STATUS_SUCCESS) {
+    throw std::runtime_error("cuBLAS error " + std::to_string(status));
+  }
+}
+
+void CheckDnn(cudnnStatus_t status) {
+  if (status != CUDNN_STATUS_SUCCESS) {
+    throw std::runtime_error(cudnnGetErrorString(status));
+  }
+}
+
+int Blocks(int count) { return 1 + (count - 1) / block_size; }
+
+__global__ void AddBias(float* values, const float* bias, int channels,
+                        int elements) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < elements) {
+    values[i] += bias[i % channels];
+  }
+}
+
+__global__ void LossMap(const float* prediction, const float* target,
+                        float* squared_error, float* gradient, int count) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < count) {
+    const float error = prediction[i] - target[i];
+    squared_error[i] = error * error;
+    gradient[i] = (2.0f / count) * error;
+  }
+}
+
+__global__ void BlockSum(const float* input, int count, float* sums,
+                         float scale) {
+  __shared__ float tile[block_size];
+  const int lane = threadIdx.x;
+  const int i = blockIdx.x * blockDim.x + lane;
+  tile[lane] = i < count ? input[i] : 0.0f;
+  __syncthreads();
+
+  for (int step = block_size / 2; step > 0; step /= 2) {
+    if (lane < step) {
+      tile[lane] += tile[lane + step];
+    }
+    __syncthreads();
+  }
+  if (lane == 0) {
+    sums[blockIdx.x] = tile[0] * scale;
+  }
+}
+
+__global__ void SgdMap(float* parameters, const float* gradients, float lr) {
+  const int i = threadIdx.x;
+  if (i < parameter_count) {
+    parameters[i] -= lr * gradients[i];
+  }
+}
+
+}  // namespace
+
+void CheckCuda(cudaError_t status) {
+  if (status != cudaSuccess) {
+    throw std::runtime_error(cudaGetErrorString(status));
+  }
+}
+
+DeviceBuffer::~DeviceBuffer() {
+  if (data) {
+    cudaFree(data);
+  }
+}
+
+void DeviceBuffer::Allocate(int count) {
+  CheckCuda(cudaMalloc(&data, sizeof(float) * count));
+}
+
+void DeviceBuffer::Upload(const float* host, int count) {
+  CheckCuda(
+      cudaMemcpy(data, host, sizeof(float) * count, cudaMemcpyHostToDevice));
+}
+
+void DeviceBuffer::Download(float* host, int count) const {
+  CheckCuda(
+      cudaMemcpy(host, data, sizeof(float) * count, cudaMemcpyDeviceToHost));
+}
+
+void GpuReduce::Init(int max_count) {
+  first.Allocate(Blocks(max_count));
+  second.Allocate(Blocks(max_count));
+}
+
+void GpuReduce::Sum(const float* input, int count, float* result, float scale) {
+  float* partial = first.data;
+  while (Blocks(count) > 1) {
+    const int blocks = Blocks(count);
+    BlockSum<<<blocks, block_size>>>(input, count, partial, 1.0f);
+    CheckCuda(cudaGetLastError());
+    input = partial;
+    count = blocks;
+    partial = partial == first.data ? second.data : first.data;
+  }
+  BlockSum<<<1, block_size>>>(input, count, result, scale);
+  CheckCuda(cudaGetLastError());
+}
+
+Model::~Model() {
+  if (tanh_desc) {
+    cudnnDestroyActivationDescriptor(tanh_desc);
+  }
+  if (hidden_desc) {
+    cudnnDestroyTensorDescriptor(hidden_desc);
+  }
+  if (dnn) {
+    cudnnDestroy(dnn);
+  }
+  if (blas) {
+    cublasDestroy(blas);
+  }
+}
+
+void Model::Init(int capacity) {
+  CheckBlas(cublasCreate(&blas));
+  CheckDnn(cudnnCreate(&dnn));
+  CheckDnn(cudnnCreateTensorDescriptor(&hidden_desc));
+  CheckDnn(cudnnCreateActivationDescriptor(&tanh_desc));
+  CheckDnn(cudnnSetActivationDescriptor(tanh_desc, CUDNN_ACTIVATION_TANH,
+                                        CUDNN_PROPAGATE_NAN, 0.0));
+  parameters.Allocate(parameter_count);
+  gradients.Allocate(parameter_count);
+  pre_activation.Allocate(capacity * hidden_size);
+  hidden.Allocate(capacity * hidden_size);
+  hidden_grad.Allocate(capacity * hidden_size);
+  pre_activation_grad.Allocate(capacity * hidden_size);
+  squared_error.Allocate(capacity);
+  prediction.Allocate(capacity);
+  prediction_grad.Allocate(capacity);
+  ones.Allocate(capacity);
+  const std::vector<float> host_ones(capacity, 1.0f);
+  ones.Upload(host_ones.data(), capacity);
+  reduce.Init(capacity);
+}
+
+void Model::Gemm(cublasOperation_t transpose, int m, int n, int k,
+                 const float* a, int a_stride, const float* b, int b_stride,
+                 float* out) {
+  const float one = 1.0f;
+  const float zero = 0.0f;
+  CheckBlas(cublasSgemm(blas, transpose, CUBLAS_OP_N, m, n, k, &one, a,
+                        a_stride, b, b_stride, &zero, out, m));
+}
+
+void Model::BiasGradient(const float* input, int channels, int count,
+                         float* out) {
+  const float one = 1.0f;
+  const float zero = 0.0f;
+  CheckBlas(cublasSgemv(blas, CUBLAS_OP_N, channels, count, &one, input,
+                        channels, ones.data, 1, &zero, out, 1));
+}
+
+void Model::Forward(const float* x, int count) {
+  const float one = 1.0f;
+  const float zero = 0.0f;
+  const int elements = count * hidden_size;
+  const float* params = parameters.data;
+
+  // Each example occupies one column in cuBLAS and one sample in cuDNN.
+  Gemm(CUBLAS_OP_N, hidden_size, count, 1, params + w1, hidden_size, x, 1,
+       pre_activation.data);
+  AddBias<<<Blocks(elements), block_size>>>(pre_activation.data, params + b1,
+                                            hidden_size, elements);
+  CheckCuda(cudaGetLastError());
+  if (descriptor_count != count) {
+    CheckDnn(cudnnSetTensor4dDescriptor(hidden_desc, CUDNN_TENSOR_NCHW,
+                                        CUDNN_DATA_FLOAT, count, hidden_size, 1,
+                                        1));
+    descriptor_count = count;
+  }
+  CheckDnn(cudnnActivationForward(dnn, tanh_desc, &one, hidden_desc,
+                                  pre_activation.data, &zero, hidden_desc,
+                                  hidden.data));
+  Gemm(CUBLAS_OP_N, 1, count, hidden_size, params + w2, 1, hidden.data,
+       hidden_size, prediction.data);
+  AddBias<<<Blocks(count), block_size>>>(prediction.data, params + b2, 1,
+                                         count);
+  CheckCuda(cudaGetLastError());
+}
+
+void Model::Loss(const float* y, int count, float* mean_loss) {
+  LossMap<<<Blocks(count), block_size>>>(prediction.data, y, squared_error.data,
+                                         prediction_grad.data, count);
+  CheckCuda(cudaGetLastError());
+  reduce.Sum(squared_error.data, count, mean_loss, 1.0f / count);
+}
+
+void Model::Backward(const float* x, int count) {
+  const float one = 1.0f;
+  const float zero = 0.0f;
+  float* grad = gradients.data;
+
+  // A batch is column-major, so a sum over examples is a GEMV with ones.
+  // dW2 = dY * H^T. dW1 = dZ * X^T.
+  CheckBlas(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, 1, hidden_size, count,
+                        &one, prediction_grad.data, 1, hidden.data, hidden_size,
+                        &zero, grad + w2, 1));
+  BiasGradient(prediction_grad.data, 1, count, grad + b2);
+  Gemm(CUBLAS_OP_T, hidden_size, count, 1, parameters.data + w2, 1,
+       prediction_grad.data, 1, hidden_grad.data);
+  CheckDnn(cudnnActivationBackward(dnn, tanh_desc, &one, hidden_desc,
+                                   hidden.data, hidden_desc, hidden_grad.data,
+                                   hidden_desc, pre_activation.data, &zero,
+                                   hidden_desc, pre_activation_grad.data));
+  CheckBlas(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, hidden_size, 1, count,
+                        &one, pre_activation_grad.data, hidden_size, x, 1,
+                        &zero, grad + w1, hidden_size));
+  BiasGradient(pre_activation_grad.data, hidden_size, count, grad + b1);
+}
+
+void Model::Update(float lr) {
+  SgdMap<<<1, 64>>>(parameters.data, gradients.data, lr);
+  CheckCuda(cudaGetLastError());
+}
