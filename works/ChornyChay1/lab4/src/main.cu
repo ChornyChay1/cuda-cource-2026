@@ -37,7 +37,6 @@ struct Options {
   int batch = 32;
   int seed = 42;
   float lr = 0.1f;
-  bool copy_each_loss = false;
   bool profile = false;
 };
 
@@ -78,7 +77,6 @@ void PrintHelp() {
          "writes one prediction per line.\n"
          "  --epochs N (600), --batch N (32), --lr RATE (0.1), --seed N (42)\n"
          "  --val FILE: optional x y pairs for validation during training.\n"
-         "  --loss-copy epoch|batch: when to read training loss (epoch).\n"
          "  --profile 0|1: mark training stages in a profiler (0).\n"
          "  --mode step: one training batch, writing an inspectable trace.\n"
          "  --mode reduce: read one number per line and write their GPU sum.\n";
@@ -118,8 +116,6 @@ void SetOption(Options& options, const std::string& flag,
     options.seed = ReadInt(value, 0, flag);
   } else if (flag == "--lr") {
     options.lr = ReadRate(value);
-  } else if (flag == "--loss-copy" && (value == "epoch" || value == "batch")) {
-    options.copy_each_loss = value == "batch";
   } else if (flag == "--profile" && (value == "0" || value == "1")) {
     options.profile = value == "1";
   } else {
@@ -166,8 +162,9 @@ Samples ReadSamples(const std::string& path, bool has_targets) {
     float x = 0;
     float y = 0;
     std::string extra;
-    if (!(row >> x) || !std::isfinite(x) ||
-        (has_targets && (!(row >> y) || !std::isfinite(y))) || (row >> extra)) {
+    const bool valid_x = (row >> x) && std::isfinite(x);
+    const bool valid_y = !has_targets || ((row >> y) && std::isfinite(y));
+    if (!valid_x || !valid_y || (row >> extra)) {
       throw InputError(path + ": invalid line " + std::to_string(line_number));
     }
     samples.x.push_back(x);
@@ -233,12 +230,6 @@ std::vector<float> InitWeights(int seed) {
   return weights;
 }
 
-void ScaleInput(std::vector<float>& x) {
-  for (float& value : x) {
-    value /= pi;
-  }
-}
-
 Samples ShuffleOnce(const Samples& samples, int seed) {
   std::vector<int> order(samples.x.size());
   std::iota(order.begin(), order.end(), 0);
@@ -255,22 +246,23 @@ Samples ShuffleOnce(const Samples& samples, int seed) {
 }
 
 struct GpuData {
-  void Upload(const Samples& samples);
+  void UploadScaled(Samples& samples) {
+    for (float& value : samples.x) {
+      value /= pi;
+    }
+    count = samples.x.size();
+    x.Allocate(count);
+    x.Upload(samples.x.data(), count);
+    if (!samples.y.empty()) {
+      y.Allocate(count);
+      y.Upload(samples.y.data(), count);
+    }
+  }
 
   DeviceBuffer x;
   DeviceBuffer y;
   int count = 0;
 };
-
-void GpuData::Upload(const Samples& samples) {
-  count = samples.x.size();
-  x.Allocate(count);
-  x.Upload(samples.x.data(), count);
-  if (!samples.y.empty()) {
-    y.Allocate(count);
-    y.Upload(samples.y.data(), count);
-  }
-}
 
 std::vector<float> Predict(Model& model, const GpuData& data, int batch) {
   std::vector<float> values(data.count);
@@ -345,17 +337,11 @@ double TrainEpoch(Model& model, const GpuData& data, const Options& options,
   for (int i = 0; i < batches; ++i) {
     const int begin = i * options.batch;
     const int count = std::min(options.batch, data.count - begin);
-    float* loss = losses.data + i;
     TrainBatch(model, data.x.data + begin, data.y.data + begin, count, options,
-               loss);
-    if (options.copy_each_loss) {
-      const ProfileRange range(options.profile, "Loss D2H");
-      CheckCuda(cudaMemcpy(&host_losses[i], loss, sizeof(float),
-                           cudaMemcpyDeviceToHost));
-    }
+               losses.data + i);
   }
-  // Copying once per epoch removes the host wait between consecutive batches.
-  if (!options.copy_each_loss) {
+  // Read all batch losses without waiting between consecutive training steps.
+  {
     const ProfileRange range(options.profile, "Loss D2H");
     losses.Download(host_losses.data(), batches);
   }
@@ -407,35 +393,31 @@ void Fit(Model& model, const Options& options, const GpuData& train,
 
 void RunTrain(const Options& options) {
   Samples train = ShuffleOnce(ReadSamples(options.input, true), options.seed);
-  ScaleInput(train.x);
   GpuData gpu_train;
-  gpu_train.Upload(train);
+  gpu_train.UploadScaled(train);
   Samples validation;
   GpuData gpu_validation;
   if (!options.validation.empty()) {
     validation = ReadSamples(options.validation, true);
-    ScaleInput(validation.x);
-    gpu_validation.Upload(validation);
+    gpu_validation.UploadScaled(validation);
   }
 
   Model model;
   const int largest_set = std::max(gpu_train.count, gpu_validation.count);
   model.Init(std::min(options.batch, largest_set));
-  auto weights = InitWeights(options.seed);
+  const auto weights = InitWeights(options.seed);
   model.parameters.Upload(weights.data(), parameter_count);
   Fit(model, options, gpu_train, gpu_validation, validation);
   std::cout << "train_mse="
             << Mse(Predict(model, gpu_train, options.batch), train.y) << '\n';
-  model.parameters.Download(weights.data(), parameter_count);
-  WriteValues(options.output, weights);
+  WriteValues(options.output, model.parameters.Download(parameter_count));
 }
 
 void RunEval(const Options& options) {
   Samples test = ReadSamples(options.input, false);
   const auto weights = ReadCheckpoint(CheckpointPath(options.input));
-  ScaleInput(test.x);
   GpuData gpu_test;
-  gpu_test.Upload(test);
+  gpu_test.UploadScaled(test);
   Model model;
   model.Init(std::min(options.batch, gpu_test.count));
   model.parameters.Upload(weights.data(), parameter_count);
@@ -454,9 +436,8 @@ void RunStep(const Options& options) {
   if (samples.x.size() > max_batch_size) {
     throw InputError("Step input too large");
   }
-  ScaleInput(samples.x);
   GpuData data;
-  data.Upload(samples);
+  data.UploadScaled(samples);
   Model model;
   model.Init(data.count);
   const auto initial = InitWeights(options.seed);
@@ -464,20 +445,14 @@ void RunStep(const Options& options) {
   DeviceBuffer loss;
   loss.Allocate(1);
   TrainBatch(model, data.x.data, data.y.data, data.count, options, loss.data);
-  std::vector<float> predictions(data.count), gradients(parameter_count);
-  std::vector<float> updated(parameter_count), host_loss(1);
-  model.prediction.Download(predictions.data(), data.count);
-  loss.Download(host_loss.data(), 1);
-  model.gradients.Download(gradients.data(), parameter_count);
-  model.parameters.Download(updated.data(), parameter_count);
   std::ofstream file(options.output);
   CheckOutput(file, options.output);
   file << std::setprecision(std::numeric_limits<float>::max_digits10);
   WriteTraceRow(file, initial);
-  WriteTraceRow(file, predictions);
-  WriteTraceRow(file, host_loss);
-  WriteTraceRow(file, gradients);
-  WriteTraceRow(file, updated);
+  WriteTraceRow(file, model.prediction.Download(data.count));
+  WriteTraceRow(file, loss.Download(1));
+  WriteTraceRow(file, model.gradients.Download(parameter_count));
+  WriteTraceRow(file, model.parameters.Download(parameter_count));
   file.close();
   CheckOutput(file, options.output);
 }
@@ -492,9 +467,7 @@ void RunReduce(const Options& options) {
   GpuReduce reduce;
   reduce.Init(count);
   reduce.Sum(values.data, count, sum.data);
-  std::vector<float> result(1);
-  sum.Download(result.data(), 1);
-  WriteValues(options.output, result);
+  WriteValues(options.output, sum.Download(1));
 }
 
 }  // namespace

@@ -100,7 +100,7 @@ for batch in 32 64 128; do
       name="$variant-$batch-$repeat"
       "$work/$variant/submission" --mode train \
         --input "$work/benchmark-data/train.txt" --output "$work/$name.ckpt" \
-        --batch "$batch" --epochs 31 --seed 42 --lr 0.1 --loss-copy epoch \
+        --batch "$batch" --epochs 31 --seed 42 --lr 0.1 \
         > "$results/timing-$name.txt"
       echo "Timing $name: OK"
     done

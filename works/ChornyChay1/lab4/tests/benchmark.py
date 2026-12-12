@@ -1,4 +1,4 @@
-"""Measure the same training job with a per-batch or per-epoch loss readback."""
+"""Measure steady training time for different batch sizes."""
 
 import argparse
 import re
@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from make_data import write_data
 
 
-def measure(binary, data, checkpoint, batch, mode, epochs):
+def measure(binary, data, checkpoint, batch, epochs):
     result = subprocess.run(
         [
             str(binary),
@@ -24,8 +24,6 @@ def measure(binary, data, checkpoint, batch, mode, epochs):
             str(batch),
             "--epochs",
             str(epochs),
-            "--loss-copy",
-            mode,
         ],
         capture_output=True,
         text=True,
@@ -38,15 +36,9 @@ def measure(binary, data, checkpoint, batch, mode, epochs):
 
 
 def benchmark(binary, data, directory, batch, epochs):
-    times = {"batch": [], "epoch": []}
-    weights = {mode: directory / f"{mode}.ckpt" for mode in times}
-    for order in (("batch", "epoch"), ("epoch", "batch"), ("batch", "epoch")):
-        for mode in order:
-            times[mode].append(measure(binary, data, weights[mode], batch, mode, epochs))
-        assert weights["batch"].read_bytes() == weights["epoch"].read_bytes()
-    before = statistics.median(times["batch"])
-    after = statistics.median(times["epoch"])
-    print(f"{batch:>5} {before:>15.3f} {after:>15.3f} {before / after:>9.3f}x")
+    checkpoint = directory / "model.ckpt"
+    times = [measure(binary, data, checkpoint, batch, epochs) for _ in range(3)]
+    print(f"{batch:>5} {statistics.median(times):>15.3f}")
 
 
 def main():
@@ -56,7 +48,7 @@ def main():
     args = parser.parse_args()
     if args.epochs < 2:
         parser.error("--epochs must be at least 2 because the first epoch is warmup")
-    print("batch   before us/step   after us/step     speedup")
+    print("batch  median us/step")
     with TemporaryDirectory() as tmp:
         directory = Path(tmp)
         write_data(directory, train_count=2049)

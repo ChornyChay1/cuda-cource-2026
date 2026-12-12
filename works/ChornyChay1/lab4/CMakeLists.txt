@@ -15,7 +15,7 @@ if(NOT CUDNN_INCLUDE_DIR OR NOT CUDNN_LIBRARY)
 endif()
 
 option(LAB4_SPLIT_LOSS "Use separate Map and Reduce kernels" OFF)
-option(LAB4_SHARED_GRAD "Use tiled first-layer gradient kernel" OFF)
+option(LAB4_SHARED_GRAD "Use tiled first-layer gradient kernel" ON)
 
 add_executable(submission src/main.cu src/model.cu)
 if(LAB4_SPLIT_LOSS)

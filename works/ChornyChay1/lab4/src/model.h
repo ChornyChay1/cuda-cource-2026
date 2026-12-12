@@ -4,6 +4,8 @@
 #include <cuda_runtime.h>
 #include <cudnn.h>
 
+#include <vector>
+
 constexpr int hidden_size = 16;
 constexpr int w1 = 0;
 constexpr int b1 = w1 + hidden_size;
@@ -24,6 +26,7 @@ struct DeviceBuffer {
   void Allocate(int count);
   void Upload(const float* host, int count);
   void Download(float* host, int count) const;
+  std::vector<float> Download(int count) const;
 
   float* data = nullptr;
 };
@@ -53,8 +56,9 @@ struct Model {
   DeviceBuffer prediction;
 
  private:
-  void Gemm(cublasOperation_t transpose, int m, int n, int k, const float* a,
-            int a_stride, const float* b, int b_stride, float* out);
+  void Gemm(cublasOperation_t op_a, cublasOperation_t op_b, int m, int n, int k,
+            const float* a, int a_stride, const float* b, int b_stride,
+            float* out);
   void BiasGradient(const float* input, int channels, int count, float* out);
 
   cublasHandle_t blas = nullptr;

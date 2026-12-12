@@ -17,7 +17,8 @@ cuda_compiler="$(command -v nvcc)"
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES:-75}" \
-  -DCMAKE_CUDA_COMPILER="$cuda_compiler"
+  -DCMAKE_CUDA_COMPILER="$cuda_compiler" \
+  -DLAB4_SPLIT_LOSS=OFF -DLAB4_SHARED_GRAD=ON
 cmake --build build --target submission --parallel
 {
   grep "^NVTX_INCLUDE_DIR:" build/CMakeCache.txt || true
@@ -37,22 +38,20 @@ python3 tests/benchmark.py build/submission | tee build/results/benchmark.txt
 profile_failed=0
 if command -v nsys >/dev/null; then
   python3 tests/make_data.py build/profile-data --train-count 2049
-  for mode in batch epoch; do
-    report="build/lab4-${mode}"
-    nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --force-overwrite=true \
-      --output "$report" ./build/submission --mode train \
-      --input build/profile-data/train.txt --output "${report}.ckpt" \
-      --batch 32 --epochs 8 --loss-copy "$mode" --profile 1 \
-      > "build/results/nsys-${mode}-train.txt" 2>&1 || profile_failed=1
-    if [[ -f "${report}.nsys-rep" ]]; then
-      nsys stats --force-export=true \
-        --report cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum \
-        "${report}.nsys-rep" > "build/results/nsys-${mode}-stats.txt" 2>&1 \
-        || profile_failed=1
-      nsys stats --force-export=true --report cuda_gpu_sum:nvtx-name "${report}.nsys-rep" \
-        > "build/results/nsys-${mode}-stages.txt" 2>&1 || profile_failed=1
-    fi
-  done
+  report="build/lab4-shared"
+  nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --force-overwrite=true \
+    --output "$report" ./build/submission --mode train \
+    --input build/profile-data/train.txt --output "${report}.ckpt" \
+    --batch 32 --epochs 8 --profile 1 \
+    > build/results/nsys-train.txt 2>&1 || profile_failed=1
+  if [[ -f "${report}.nsys-rep" ]]; then
+    nsys stats --force-export=true \
+      --report cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum \
+      "${report}.nsys-rep" > build/results/nsys-stats.txt 2>&1 \
+      || profile_failed=1
+    nsys stats --force-export=true --report cuda_gpu_sum:nvtx-name "${report}.nsys-rep" \
+      > build/results/nsys-stages.txt 2>&1 || profile_failed=1
+  fi
 else
   echo "nsys is missing from PATH" > build/results/nsys-error.txt
   profile_failed=1

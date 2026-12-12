@@ -111,17 +111,19 @@ def check_tiny(binary, directory):
     print(f"tiny set with non-sine labels: train MSE={mse:.8g}")
 
 
-def check_tail_and_optimization(binary, directory):
+def check_tail(binary, directory):
     source = directory / "tail.txt"
     x = np.linspace(-3, 3, 37)
     np.savetxt(source, np.column_stack((x, np.cos(x))), fmt="%.9g")
-    batch_copy, epoch_copy = directory / "batch.ckpt", directory / "epoch.ckpt"
+    first, second = directory / "first.ckpt", directory / "second.ckpt"
     flags = ("--mode", "train", "--batch", 32, "--epochs", 7)
-    for target, mode in ((batch_copy, "batch"), (epoch_copy, "epoch")):
-        log = run(binary, source, target, *flags, "--loss-copy", mode)
+    for target in (first, second):
+        log = run(binary, source, target, *flags)
         assert "updates=14 " in log
-    np.testing.assert_array_equal(np.loadtxt(batch_copy), np.loadtxt(epoch_copy))
-    print("tail batch and copy optimization: same weights")
+    weights = np.loadtxt(first)
+    assert weights.shape == (49,) and np.isfinite(weights).all()
+    np.testing.assert_array_equal(weights, np.loadtxt(second))
+    print("tail batch: 14 updates, reproducible weights")
 
 
 def check_cli(binary, directory):
@@ -159,7 +161,7 @@ def main():
             check_reduce(binary, directory)
             check_training(binary, directory, initial)
             check_tiny(binary, directory)
-            check_tail_and_optimization(binary, directory)
+            check_tail(binary, directory)
 
 
 if __name__ == "__main__":

@@ -161,6 +161,12 @@ void DeviceBuffer::Download(float* host, int count) const {
       cudaMemcpy(host, data, sizeof(float) * count, cudaMemcpyDeviceToHost));
 }
 
+std::vector<float> DeviceBuffer::Download(int count) const {
+  std::vector<float> values(count);
+  Download(values.data(), count);
+  return values;
+}
+
 void GpuReduce::Init(int max_count) {
   first.Allocate(Blocks(max_count));
   second.Allocate(Blocks(max_count));
@@ -218,13 +224,13 @@ void Model::Init(int capacity) {
   reduce.Init(capacity);
 }
 
-void Model::Gemm(cublasOperation_t transpose, int m, int n, int k,
-                 const float* a, int a_stride, const float* b, int b_stride,
-                 float* out) {
+void Model::Gemm(cublasOperation_t op_a, cublasOperation_t op_b, int m, int n,
+                 int k, const float* a, int a_stride, const float* b,
+                 int b_stride, float* out) {
   const float one = 1.0f;
   const float zero = 0.0f;
-  CheckBlas(cublasSgemm(blas, transpose, CUBLAS_OP_N, m, n, k, &one, a,
-                        a_stride, b, b_stride, &zero, out, m));
+  CheckBlas(cublasSgemm(blas, op_a, op_b, m, n, k, &one, a, a_stride, b,
+                        b_stride, &zero, out, m));
 }
 
 void Model::BiasGradient(const float* input, int channels, int count,
@@ -242,8 +248,8 @@ void Model::Forward(const float* x, int count) {
   const float* params = parameters.data;
 
   // Each example occupies one column in cuBLAS and one sample in cuDNN.
-  Gemm(CUBLAS_OP_N, hidden_size, count, 1, params + w1, hidden_size, x, 1,
-       pre_activation.data);
+  Gemm(CUBLAS_OP_N, CUBLAS_OP_N, hidden_size, count, 1, params + w1,
+       hidden_size, x, 1, pre_activation.data);
   AddBias<<<Blocks(elements), block_size>>>(pre_activation.data, params + b1,
                                             hidden_size, elements);
   CheckCuda(cudaGetLastError());
@@ -256,8 +262,8 @@ void Model::Forward(const float* x, int count) {
   CheckDnn(cudnnActivationForward(dnn, tanh_desc, &one, hidden_desc,
                                   pre_activation.data, &zero, hidden_desc,
                                   hidden.data));
-  Gemm(CUBLAS_OP_N, 1, count, hidden_size, params + w2, 1, hidden.data,
-       hidden_size, prediction.data);
+  Gemm(CUBLAS_OP_N, CUBLAS_OP_N, 1, count, hidden_size, params + w2, 1,
+       hidden.data, hidden_size, prediction.data);
   AddBias<<<Blocks(count), block_size>>>(prediction.data, params + b2, 1,
                                          count);
   CheckCuda(cudaGetLastError());
@@ -288,12 +294,11 @@ void Model::Backward(const float* x, int count) {
 
   // A batch is column-major, so a sum over examples is a GEMV with ones.
   // dW2 = dY * H^T. dW1 = dZ * X^T.
-  CheckBlas(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, 1, hidden_size, count,
-                        &one, prediction_grad.data, 1, hidden.data, hidden_size,
-                        &zero, grad + w2, 1));
+  Gemm(CUBLAS_OP_N, CUBLAS_OP_T, 1, hidden_size, count, prediction_grad.data,
+       1, hidden.data, hidden_size, grad + w2);
   BiasGradient(prediction_grad.data, 1, count, grad + b2);
-  Gemm(CUBLAS_OP_T, hidden_size, count, 1, parameters.data + w2, 1,
-       prediction_grad.data, 1, hidden_grad.data);
+  Gemm(CUBLAS_OP_T, CUBLAS_OP_N, hidden_size, count, 1, parameters.data + w2,
+       1, prediction_grad.data, 1, hidden_grad.data);
   CheckDnn(cudnnActivationBackward(dnn, tanh_desc, &one, hidden_desc,
                                    hidden.data, hidden_desc, hidden_grad.data,
                                    hidden_desc, pre_activation.data, &zero,
@@ -303,9 +308,8 @@ void Model::Backward(const float* x, int count) {
       x, pre_activation_grad.data, count, grad + w1, grad + b1);
   CheckCuda(cudaGetLastError());
 #else
-  CheckBlas(cublasSgemm(blas, CUBLAS_OP_N, CUBLAS_OP_T, hidden_size, 1, count,
-                        &one, pre_activation_grad.data, hidden_size, x, 1,
-                        &zero, grad + w1, hidden_size));
+  Gemm(CUBLAS_OP_N, CUBLAS_OP_T, hidden_size, 1, count,
+       pre_activation_grad.data, hidden_size, x, 1, grad + w1);
   BiasGradient(pre_activation_grad.data, hidden_size, count, grad + b1);
 #endif
 }
