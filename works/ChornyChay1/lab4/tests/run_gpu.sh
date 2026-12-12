@@ -20,6 +20,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CUDA_COMPILER="$cuda_compiler"
 cmake --build build --target submission --parallel
 {
+  grep "^NVTX_INCLUDE_DIR:" build/CMakeCache.txt || true
   ldd build/submission | grep -E 'cudnn|cublas|cudart' || true
   python3 -c 'from importlib.metadata import version; print("NumPy", version("numpy")); print("Autograd", version("autograd"))'
 } >> build/results/environment.txt
@@ -48,7 +49,7 @@ if command -v nsys >/dev/null; then
         --report cuda_gpu_kern_sum,cuda_api_sum,cuda_gpu_mem_time_sum \
         "${report}.nsys-rep" > "build/results/nsys-${mode}-stats.txt" 2>&1 \
         || profile_failed=1
-      nsys stats --report cuda_gpu_sum:nvtx-name "${report}.nsys-rep" \
+      nsys stats --force-export=true --report cuda_gpu_sum:nvtx-name "${report}.nsys-rep" \
         > "build/results/nsys-${mode}-stages.txt" 2>&1 || profile_failed=1
     fi
   done
