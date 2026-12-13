@@ -83,7 +83,7 @@ constexpr int gradient_rows = 32;
 constexpr int gradient_threads = gradient_channels * gradient_rows;
 
 __global__ void SharedFirstLayerGrad(const float* x, const float* dz, int count,
-                                    float* dw, float* db) {
+                                     float* dw, float* db) {
   __shared__ float tile_x[gradient_rows];
   __shared__ float weight_sums[gradient_threads];
   __shared__ float bias_sums[gradient_threads];
