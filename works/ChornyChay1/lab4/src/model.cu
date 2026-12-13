@@ -6,6 +6,9 @@
 
 namespace {
 
+constexpr float one = 1.0f;
+constexpr float zero = 0.0f;
+
 void CheckBlas(cublasStatus_t status) {
   if (status != CUBLAS_STATUS_SUCCESS) {
     throw std::runtime_error("cuBLAS error " + std::to_string(status));
@@ -28,7 +31,7 @@ __global__ void AddBias(float* values, const float* bias, int channels,
   }
 }
 
-__device__ void SumBlock(float value, float* sums, float scale) {
+__device__ float SumBlock(float value) {
   __shared__ float tile[block_size];
   const int tx = threadIdx.x;
   tile[tx] = value;
@@ -40,12 +43,9 @@ __device__ void SumBlock(float value, float* sums, float scale) {
     }
     __syncthreads();
   }
-  if (tx == 0) {
-    sums[blockIdx.x] = tile[0] * scale;
-  }
+  return tile[0];
 }
 
-#ifdef LAB4_SPLIT_LOSS
 __global__ void LossMap(const float* prediction, const float* target,
                         float* gradient, int count, float* squared_errors) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -55,7 +55,7 @@ __global__ void LossMap(const float* prediction, const float* target,
     squared_errors[i] = error * error;
   }
 }
-#else
+
 __global__ void LossMapReduce(const float* prediction, const float* target,
                               float* gradient, int count, float* sums) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -66,37 +66,42 @@ __global__ void LossMapReduce(const float* prediction, const float* target,
   }
 
   // Threads past the batch contribute zero and still reach every barrier.
-  const float scale = gridDim.x == 1 ? 1.0f / count : 1.0f;
-  SumBlock(error * error, sums, scale);
+  const float sum = SumBlock(error * error);
+  if (threadIdx.x == 0) {
+    const float scale = gridDim.x == 1 ? 1.0f / count : 1.0f;
+    sums[blockIdx.x] = sum * scale;
+  }
 }
-#endif
 
 __global__ void ReduceSums(const float* input, int count, float* sums,
                            float scale) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  SumBlock(i < count ? input[i] : 0.0f, sums, scale);
+  const float sum = SumBlock(i < count ? input[i] : 0.0f);
+  if (threadIdx.x == 0) {
+    sums[blockIdx.x] = sum * scale;
+  }
 }
 
-#ifdef LAB4_SHARED_GRAD
 constexpr int gradient_channels = 4;
 constexpr int gradient_rows = 32;
-constexpr int gradient_threads = gradient_channels * gradient_rows;
+static_assert(hidden_size % gradient_channels == 0);
 
 __global__ void SharedFirstLayerGrad(const float* x, const float* dz, int count,
                                      float* dw, float* db) {
   __shared__ float tile_x[gradient_rows];
-  __shared__ float weight_sums[gradient_threads];
-  __shared__ float bias_sums[gradient_threads];
+  __shared__ float weight_sums[gradient_rows][gradient_channels];
+  __shared__ float bias_sums[gradient_rows][gradient_channels];
 
   const int tx = threadIdx.x;
-  const int row = tx / gradient_channels;
-  const int channel = blockIdx.x * gradient_channels + tx % gradient_channels;
+  const int row = threadIdx.y;
+  const int tid = row * gradient_channels + tx;
+  const int channel = blockIdx.x * gradient_channels + tx;
   float weight_sum = 0.0f;
   float bias_sum = 0.0f;
 
   for (int begin = 0; begin < count; begin += gradient_rows) {
-    if (tx < gradient_rows) {
-      tile_x[tx] = begin + tx < count ? x[begin + tx] : 0.0f;
+    if (tid < gradient_rows) {
+      tile_x[tid] = begin + tid < count ? x[begin + tid] : 0.0f;
     }
     __syncthreads();
 
@@ -109,24 +114,23 @@ __global__ void SharedFirstLayerGrad(const float* x, const float* dz, int count,
     __syncthreads();
   }
 
-  weight_sums[tx] = weight_sum;
-  bias_sums[tx] = bias_sum;
+  weight_sums[row][tx] = weight_sum;
+  bias_sums[row][tx] = bias_sum;
   __syncthreads();
 
-  // Reduce across sample rows, keeping the four channels independent.
-  for (int step = gradient_threads / 2; step >= gradient_channels; step /= 2) {
-    if (tx < step) {
-      weight_sums[tx] += weight_sums[tx + step];
-      bias_sums[tx] += bias_sums[tx + step];
+  // Each column belongs to one neuron. Sum over the sample rows.
+  for (int step = gradient_rows / 2; step > 0; step /= 2) {
+    if (row < step) {
+      weight_sums[row][tx] += weight_sums[row + step][tx];
+      bias_sums[row][tx] += bias_sums[row + step][tx];
     }
     __syncthreads();
   }
-  if (tx < gradient_channels) {
-    dw[channel] = weight_sums[tx];
-    db[channel] = bias_sums[tx];
+  if (row == 0) {
+    dw[channel] = weight_sums[0][tx];
+    db[channel] = bias_sums[0][tx];
   }
 }
-#endif
 
 __global__ void SgdMap(float* parameters, const float* gradients, float lr) {
   const int i = threadIdx.x;
@@ -168,8 +172,13 @@ std::vector<float> DeviceBuffer::Download(int count) const {
 }
 
 void GpuReduce::Init(int max_count) {
-  first.Allocate(Blocks(max_count));
-  second.Allocate(Blocks(max_count));
+  const int blocks = Blocks(max_count);
+  if (blocks > 1) {
+    first.Allocate(blocks);
+  }
+  if (blocks > block_size) {
+    second.Allocate(Blocks(blocks));
+  }
 }
 
 void GpuReduce::Sum(const float* input, int count, float* result, float scale) {
@@ -208,16 +217,20 @@ void Model::Init(int capacity) {
   CheckDnn(cudnnSetActivationDescriptor(tanh_desc, CUDNN_ACTIVATION_TANH,
                                         CUDNN_PROPAGATE_NAN, 0.0));
   parameters.Allocate(parameter_count);
-  gradients.Allocate(parameter_count);
   pre_activation.Allocate(capacity * hidden_size);
   hidden.Allocate(capacity * hidden_size);
+  prediction.Allocate(capacity);
+}
+
+void Model::InitForTraining(int capacity) {
+  Init(capacity);
+  gradients.Allocate(parameter_count);
   hidden_grad.Allocate(capacity * hidden_size);
   pre_activation_grad.Allocate(capacity * hidden_size);
-  prediction.Allocate(capacity);
   prediction_grad.Allocate(capacity);
-#ifdef LAB4_SPLIT_LOSS
-  squared_errors.Allocate(capacity);
-#endif
+  if (LAB4_SPLIT_LOSS) {
+    squared_errors.Allocate(capacity);
+  }
   ones.Allocate(capacity);
   const std::vector<float> host_ones(capacity, 1.0f);
   ones.Upload(host_ones.data(), capacity);
@@ -226,8 +239,6 @@ void Model::Init(int capacity) {
 
 void Model::Gemm(int m, int n, int k, const float* a, const float* b,
                  float* out, cublasOperation_t op_a, cublasOperation_t op_b) {
-  const float one = 1.0f;
-  const float zero = 0.0f;
   // The leading dimension is the number of rows in the stored matrix.
   const int lda = op_a == CUBLAS_OP_N ? m : k;
   const int ldb = op_b == CUBLAS_OP_N ? k : n;
@@ -248,15 +259,11 @@ void Model::Linear(const float* input, const float* weights, const float* bias,
 void Model::BiasGradient(const float* input, int channels, int count,
                          float* out) {
   // Summing columns is equivalent to multiplying by a vector of ones.
-  const float one = 1.0f;
-  const float zero = 0.0f;
   CheckBlas(cublasSgemv(blas, CUBLAS_OP_N, channels, count, &one, input,
                         channels, ones.data, 1, &zero, out, 1));
 }
 
 void Model::Forward(const float* x, int count) {
-  const float one = 1.0f;
-  const float zero = 0.0f;
   const float* params = parameters.data;
 
   // Z = W1 * X + b1. Each example occupies one column in cuBLAS.
@@ -280,12 +287,14 @@ void Model::Forward(const float* x, int count) {
 
 void Model::Loss(const float* y, int count, float* mean_loss) {
   const int blocks = Blocks(count);
-#ifdef LAB4_SPLIT_LOSS
-  LossMap<<<blocks, block_size>>>(prediction.data, y, prediction_grad.data,
-                                  count, squared_errors.data);
-  CheckCuda(cudaGetLastError());
-  reduce.Sum(squared_errors.data, count, mean_loss, 1.0f / count);
-#else
+  if (LAB4_SPLIT_LOSS) {
+    LossMap<<<blocks, block_size>>>(prediction.data, y, prediction_grad.data,
+                                    count, squared_errors.data);
+    CheckCuda(cudaGetLastError());
+    reduce.Sum(squared_errors.data, count, mean_loss, 1.0f / count);
+    return;
+  }
+
   float* sums = blocks == 1 ? mean_loss : reduce.first.data;
   LossMapReduce<<<blocks, block_size>>>(prediction.data, y,
                                         prediction_grad.data, count, sums);
@@ -293,12 +302,9 @@ void Model::Loss(const float* y, int count, float* mean_loss) {
   if (blocks > 1) {
     reduce.Sum(sums, blocks, mean_loss, 1.0f / count);
   }
-#endif
 }
 
 void Model::Backward(const float* x, int count) {
-  const float one = 1.0f;
-  const float zero = 0.0f;
   float* grad = gradients.data;
 
   // Output layer: dW2 = dY * H^T, db2 = sum(dY).
@@ -317,15 +323,22 @@ void Model::Backward(const float* x, int count) {
                                    hidden_desc, pre_activation_grad.data));
 
   // Hidden layer: dW1 = dZ * X^T, db1 = sum(dZ).
-#ifdef LAB4_SHARED_GRAD
-  SharedFirstLayerGrad<<<hidden_size / gradient_channels, gradient_threads>>>(
-      x, pre_activation_grad.data, count, grad + w1, grad + b1);
-  CheckCuda(cudaGetLastError());
-#else
-  Gemm(hidden_size, 1, count, pre_activation_grad.data, x, grad + w1,
-       CUBLAS_OP_N, CUBLAS_OP_T);
-  BiasGradient(pre_activation_grad.data, hidden_size, count, grad + b1);
-#endif
+  FirstLayerGradient(x, count);
+}
+
+void Model::FirstLayerGradient(const float* x, int count) {
+  const float* dz = pre_activation_grad.data;
+  float* dw = gradients.data + w1;
+  float* db = gradients.data + b1;
+  if (LAB4_SHARED_GRAD) {
+    const dim3 block(gradient_channels, gradient_rows);
+    SharedFirstLayerGrad<<<hidden_size / gradient_channels, block>>>(
+        x, dz, count, dw, db);
+    CheckCuda(cudaGetLastError());
+  } else {
+    Gemm(hidden_size, 1, count, dz, x, dw, CUBLAS_OP_N, CUBLAS_OP_T);
+    BiasGradient(dz, hidden_size, count, db);
+  }
 }
 
 void Model::Update(float lr) {

@@ -49,6 +49,7 @@ struct Model {
   Model& operator=(const Model&) = delete;
 
   void Init(int capacity);
+  void InitForTraining(int capacity);
   void Forward(const float* x, int count);
   void Loss(const float* y, int count, float* mean_loss);
   void Backward(const float* x, int count);
@@ -65,6 +66,7 @@ struct Model {
             cublasOperation_t op_b = CUBLAS_OP_N);
   void Linear(const float* input, const float* weights, const float* bias,
               int in_channels, int out_channels, int count, float* output);
+  void FirstLayerGradient(const float* x, int count);
   void BiasGradient(const float* input, int channels, int count, float* out);
 
   cublasHandle_t blas = nullptr;

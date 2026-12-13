@@ -18,12 +18,8 @@ option(LAB4_SPLIT_LOSS "Use separate Map and Reduce kernels" OFF)
 option(LAB4_SHARED_GRAD "Use tiled first-layer gradient kernel" ON)
 
 add_executable(submission src/main.cu src/model.cu)
-if(LAB4_SPLIT_LOSS)
-  target_compile_definitions(submission PRIVATE LAB4_SPLIT_LOSS)
-endif()
-if(LAB4_SHARED_GRAD)
-  target_compile_definitions(submission PRIVATE LAB4_SHARED_GRAD)
-endif()
+target_compile_definitions(submission PRIVATE LAB4_SPLIT_LOSS=$<BOOL:${LAB4_SPLIT_LOSS}>
+                                              LAB4_SHARED_GRAD=$<BOOL:${LAB4_SHARED_GRAD}>)
 target_include_directories(submission PRIVATE "${CUDNN_INCLUDE_DIR}")
 target_link_libraries(submission PRIVATE CUDA::cudart CUDA::cublas "${CUDNN_LIBRARY}")
 set_target_properties(

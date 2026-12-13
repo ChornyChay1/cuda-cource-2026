@@ -404,7 +404,7 @@ void RunTrain(const Options& options) {
 
   Model model;
   const int largest_set = std::max(gpu_train.count, gpu_validation.count);
-  model.Init(std::min(options.batch, largest_set));
+  model.InitForTraining(std::min(options.batch, largest_set));
   const auto weights = InitWeights(options.seed);
   model.parameters.Upload(weights.data(), parameter_count);
   Fit(model, options, gpu_train, gpu_validation, validation);
@@ -439,7 +439,7 @@ void RunStep(const Options& options) {
   GpuData data;
   data.UploadScaled(samples);
   Model model;
-  model.Init(data.count);
+  model.InitForTraining(data.count);
   const auto initial = InitWeights(options.seed);
   model.parameters.Upload(initial.data(), parameter_count);
   DeviceBuffer loss;
