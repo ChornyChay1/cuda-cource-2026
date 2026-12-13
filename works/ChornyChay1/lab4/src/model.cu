@@ -224,17 +224,30 @@ void Model::Init(int capacity) {
   reduce.Init(capacity);
 }
 
-void Model::Gemm(cublasOperation_t op_a, cublasOperation_t op_b, int m, int n,
-                 int k, const float* a, int a_stride, const float* b,
-                 int b_stride, float* out) {
+void Model::Gemm(int m, int n, int k, const float* a, const float* b,
+                 float* out, cublasOperation_t op_a, cublasOperation_t op_b) {
   const float one = 1.0f;
   const float zero = 0.0f;
-  CheckBlas(cublasSgemm(blas, op_a, op_b, m, n, k, &one, a, a_stride, b,
-                        b_stride, &zero, out, m));
+  // The leading dimension is the number of rows in the stored matrix.
+  const int lda = op_a == CUBLAS_OP_N ? m : k;
+  const int ldb = op_b == CUBLAS_OP_N ? k : n;
+  CheckBlas(cublasSgemm(blas, op_a, op_b, m, n, k, &one, a, lda, b, ldb,
+                        &zero, out, m));
+}
+
+void Model::Linear(const float* input, const float* weights, const float* bias,
+                   int in_channels, int out_channels, int count,
+                   float* output) {
+  Gemm(out_channels, count, in_channels, weights, input, output);
+  const int elements = count * out_channels;
+  AddBias<<<Blocks(elements), block_size>>>(output, bias, out_channels,
+                                           elements);
+  CheckCuda(cudaGetLastError());
 }
 
 void Model::BiasGradient(const float* input, int channels, int count,
                          float* out) {
+  // Summing columns is equivalent to multiplying by a vector of ones.
   const float one = 1.0f;
   const float zero = 0.0f;
   CheckBlas(cublasSgemv(blas, CUBLAS_OP_N, channels, count, &one, input,
@@ -244,15 +257,13 @@ void Model::BiasGradient(const float* input, int channels, int count,
 void Model::Forward(const float* x, int count) {
   const float one = 1.0f;
   const float zero = 0.0f;
-  const int elements = count * hidden_size;
   const float* params = parameters.data;
 
-  // Each example occupies one column in cuBLAS and one sample in cuDNN.
-  Gemm(CUBLAS_OP_N, CUBLAS_OP_N, hidden_size, count, 1, params + w1,
-       hidden_size, x, 1, pre_activation.data);
-  AddBias<<<Blocks(elements), block_size>>>(pre_activation.data, params + b1,
-                                            hidden_size, elements);
-  CheckCuda(cudaGetLastError());
+  // Z = W1 * X + b1. Each example occupies one column in cuBLAS.
+  Linear(x, params + w1, params + b1, 1, hidden_size, count,
+         pre_activation.data);
+
+  // H = tanh(Z). The same memory layout is NCHW with H = W = 1 in cuDNN.
   if (descriptor_count != count) {
     CheckDnn(cudnnSetTensor4dDescriptor(hidden_desc, CUDNN_TENSOR_NCHW,
                                         CUDNN_DATA_FLOAT, count, hidden_size, 1,
@@ -262,11 +273,9 @@ void Model::Forward(const float* x, int count) {
   CheckDnn(cudnnActivationForward(dnn, tanh_desc, &one, hidden_desc,
                                   pre_activation.data, &zero, hidden_desc,
                                   hidden.data));
-  Gemm(CUBLAS_OP_N, CUBLAS_OP_N, 1, count, hidden_size, params + w2, 1,
-       hidden.data, hidden_size, prediction.data);
-  AddBias<<<Blocks(count), block_size>>>(prediction.data, params + b2, 1,
-                                         count);
-  CheckCuda(cudaGetLastError());
+  // Y = W2 * H + b2.
+  Linear(hidden.data, params + w2, params + b2, hidden_size, 1, count,
+         prediction.data);
 }
 
 void Model::Loss(const float* y, int count, float* mean_loss) {
@@ -292,24 +301,29 @@ void Model::Backward(const float* x, int count) {
   const float zero = 0.0f;
   float* grad = gradients.data;
 
-  // A batch is column-major, so a sum over examples is a GEMV with ones.
-  // dW2 = dY * H^T. dW1 = dZ * X^T.
-  Gemm(CUBLAS_OP_N, CUBLAS_OP_T, 1, hidden_size, count, prediction_grad.data,
-       1, hidden.data, hidden_size, grad + w2);
+  // Output layer: dW2 = dY * H^T, db2 = sum(dY).
+  Gemm(1, hidden_size, count, prediction_grad.data, hidden.data, grad + w2,
+       CUBLAS_OP_N, CUBLAS_OP_T);
   BiasGradient(prediction_grad.data, 1, count, grad + b2);
-  Gemm(CUBLAS_OP_T, CUBLAS_OP_N, hidden_size, count, 1, parameters.data + w2,
-       1, prediction_grad.data, 1, hidden_grad.data);
+
+  // Propagate the gradient to the hidden layer: dH = W2^T * dY.
+  Gemm(hidden_size, count, 1, parameters.data + w2, prediction_grad.data,
+       hidden_grad.data, CUBLAS_OP_T);
+
+  // dZ = dH * (1 - H^2), elementwise.
   CheckDnn(cudnnActivationBackward(dnn, tanh_desc, &one, hidden_desc,
                                    hidden.data, hidden_desc, hidden_grad.data,
                                    hidden_desc, pre_activation.data, &zero,
                                    hidden_desc, pre_activation_grad.data));
+
+  // Hidden layer: dW1 = dZ * X^T, db1 = sum(dZ).
 #ifdef LAB4_SHARED_GRAD
   SharedFirstLayerGrad<<<hidden_size / gradient_channels, gradient_threads>>>(
       x, pre_activation_grad.data, count, grad + w1, grad + b1);
   CheckCuda(cudaGetLastError());
 #else
-  Gemm(CUBLAS_OP_N, CUBLAS_OP_T, hidden_size, 1, count,
-       pre_activation_grad.data, hidden_size, x, 1, grad + w1);
+  Gemm(hidden_size, 1, count, pre_activation_grad.data, x, grad + w1,
+       CUBLAS_OP_N, CUBLAS_OP_T);
   BiasGradient(pre_activation_grad.data, hidden_size, count, grad + b1);
 #endif
 }
