@@ -231,8 +231,8 @@ void Model::Gemm(int m, int n, int k, const float* a, const float* b,
   // The leading dimension is the number of rows in the stored matrix.
   const int lda = op_a == CUBLAS_OP_N ? m : k;
   const int ldb = op_b == CUBLAS_OP_N ? k : n;
-  CheckBlas(cublasSgemm(blas, op_a, op_b, m, n, k, &one, a, lda, b, ldb,
-                        &zero, out, m));
+  CheckBlas(cublasSgemm(blas, op_a, op_b, m, n, k, &one, a, lda, b, ldb, &zero,
+                        out, m));
 }
 
 void Model::Linear(const float* input, const float* weights, const float* bias,
@@ -241,7 +241,7 @@ void Model::Linear(const float* input, const float* weights, const float* bias,
   Gemm(out_channels, count, in_channels, weights, input, output);
   const int elements = count * out_channels;
   AddBias<<<Blocks(elements), block_size>>>(output, bias, out_channels,
-                                           elements);
+                                            elements);
   CheckCuda(cudaGetLastError());
 }
 

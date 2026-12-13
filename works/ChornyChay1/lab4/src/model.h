@@ -3,6 +3,7 @@
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <cudnn.h>
+#include <math_constants.h>
 
 #include <vector>
 
@@ -14,7 +15,7 @@ constexpr int w2 = b1 + hidden_size;
 constexpr int b2 = w2 + hidden_size;
 constexpr int parameter_count = b2 + 1;
 constexpr int block_size = 256;
-constexpr float pi = 3.14159265358979323846f;
+constexpr float pi = CUDART_PI_F;
 
 void CheckCuda(cudaError_t status);
 
