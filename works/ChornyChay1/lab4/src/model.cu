@@ -88,30 +88,22 @@ static_assert(hidden_size % gradient_channels == 0);
 
 __global__ void SharedFirstLayerGrad(const float* x, const float* dz, int count,
                                      float* dw, float* db) {
-  __shared__ float tile_x[gradient_rows];
   __shared__ float weight_sums[gradient_rows][gradient_channels];
   __shared__ float bias_sums[gradient_rows][gradient_channels];
 
   const int tx = threadIdx.x;
   const int row = threadIdx.y;
-  const int tid = row * gradient_channels + tx;
   const int channel = blockIdx.x * gradient_channels + tx;
   float weight_sum = 0.0f;
   float bias_sum = 0.0f;
 
   for (int begin = 0; begin < count; begin += gradient_rows) {
-    if (tid < gradient_rows) {
-      tile_x[tid] = begin + tid < count ? x[begin + tid] : 0.0f;
-    }
-    __syncthreads();
-
     const int sample = begin + row;
     if (sample < count) {
       const float value = dz[sample * hidden_size + channel];
-      weight_sum += value * tile_x[row];
+      weight_sum += value * x[sample];
       bias_sum += value;
     }
-    __syncthreads();
   }
 
   weight_sums[row][tx] = weight_sum;
