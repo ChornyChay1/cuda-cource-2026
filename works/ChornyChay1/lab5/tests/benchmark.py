@@ -1,5 +1,6 @@
 """Compare the two optimizations on identical batches, rotating the run order."""
 
+import argparse
 import re
 import statistics
 import subprocess
@@ -7,8 +8,8 @@ import time
 from pathlib import Path
 
 
-def measure(directory, batch, opt, repeat, precision="fp32"):
-    log = directory / "results" / f"b{batch}-opt{opt}-{precision}-{repeat}.txt"
+def measure(directory, results_dir, batch, opt, repeat, precision):
+    log = results_dir / f"b{batch}-opt{opt}-{precision}-{repeat}.txt"
     command = [
         "build/submission",
         "--mode",
@@ -32,7 +33,7 @@ def measure(directory, batch, opt, repeat, precision="fp32"):
     ]
     peak = 0
     with log.open("w") as file:
-        with subprocess.Popen(command, stdout=file) as process:
+        with subprocess.Popen(command, stdout=file, stderr=subprocess.STDOUT) as process:
             while process.poll() is None:
                 rows = subprocess.run(
                     [
@@ -57,7 +58,7 @@ def measure(directory, batch, opt, repeat, precision="fp32"):
     return {name: float(value) for name, value in results.items()}
 
 
-def benchmark(directory):
+def benchmark(directory, results_dir):
     keys = [
         "prepare_ms",
         "h2d_ms",
@@ -79,7 +80,7 @@ def benchmark(directory):
                 variant = (i + repeat) % 4
                 precision = "fp16" if variant == 3 else "fp32"
                 results[variant].append(
-                    measure(directory, batch, min(variant, 2), repeat, precision)
+                    measure(directory, results_dir, batch, min(variant, 2), repeat, precision)
                 )
         medians = []
         for opt, runs in enumerate(results[:3]):
@@ -111,4 +112,8 @@ def benchmark(directory):
 
 
 if __name__ == "__main__":
-    benchmark(Path("build/data"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--results", type=Path, default=Path("build/data/results"))
+    args = parser.parse_args()
+    args.results.mkdir(parents=True, exist_ok=True)
+    benchmark(Path("build/data"), args.results)
