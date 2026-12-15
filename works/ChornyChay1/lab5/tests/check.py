@@ -201,6 +201,20 @@ def full_step(root, gpu):
                 for t in [params, pooled, hidden, logits, losses, grads, params - 0.01 * grads]:
                     compare(np.fromfile(file, np.float32, t.numel()), t, 5e-4)
                 assert not file.read()
+        call("--mode", "step", "--input", src, "--output", dst, "--precision", "fp16")
+        with dst.open("rb") as file:
+            compare(np.fromfile(file, np.float32, params.numel()), params, 0)
+            for tensor in (pooled, hidden, logits, losses, grads):
+                actual = np.fromfile(file, np.float32, tensor.numel())
+                expected = tensor.detach().numpy().ravel()
+                assert np.isfinite(actual).all()
+                error = np.linalg.norm(actual - expected) / np.linalg.norm(expected)
+                assert error < 0.1, (tensor.shape, error)
+            updated = np.fromfile(file, np.float32, params.numel())
+            expected = params.detach().numpy() - 0.01 * actual
+            np.testing.assert_allclose(updated, expected, atol=1e-7, rtol=1e-6)
+            assert not file.read()
+        print("FP16 convolution forward, backward and SGD passed")
     model.double()
     model.zero_grad()
 

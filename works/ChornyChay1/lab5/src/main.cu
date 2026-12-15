@@ -237,7 +237,7 @@ void RunTrain(const Options& options, Samples& samples) {
   const int capacity = std::min(options.batch, size);
   training.Init(capacity, size);
   training.model.InitForTraining(capacity, options.seed,
-                                 options.optimization >= 1);
+                                 options.optimization >= 1, options.fp16);
   const int batches = 1 + (samples.Size() - 1) / options.batch;
   constexpr int min_updates = 1500;
   const int epochs =
@@ -282,7 +282,7 @@ void RunEval(const Options& options, const Samples& samples) {
   const int capacity = std::min(options.batch, samples.Size());
   Runner evaluation;
   evaluation.Init(capacity, samples.Size());
-  evaluation.model.Init(capacity);
+  evaluation.model.Init(capacity, options.fp16);
   evaluation.model.parameters.Upload(weights.data(), weights.size());
   const Metrics metrics = evaluation.RunEpoch(samples, options, false);
   std::vector<int> mask(samples.Size());
@@ -319,8 +319,8 @@ void WriteArray(std::ofstream& file, const std::vector<float>& values) {
 void RunStep(const Options& options, const Samples& samples) {
   const int count = std::min(options.batch, samples.Size());
   Model model;
-  const auto initial =
-      model.InitForTraining(count, options.seed, options.optimization >= 1);
+  const auto initial = model.InitForTraining(
+      count, options.seed, options.optimization >= 1, options.fp16);
   DeviceBuffer losses;
   losses.Allocate(count);
   Batch batch;

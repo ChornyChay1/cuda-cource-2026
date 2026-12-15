@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cublas_v2.h>
+#include <cuda_fp16.h>
 #include <cudnn.h>
 
 #include <random>
@@ -26,6 +27,8 @@ struct Convolution {
   void Init(int capacity, int inputs, int outputs, int size, bool pool,
             int& offset);
   void SetBatch(int count);
+  void InitHalf();
+  void SetHalfBatch(int count);
   float* Output();
 
   Layer layer;
@@ -38,12 +41,17 @@ struct Convolution {
   cudnnTensorDescriptor_t bias_desc = nullptr;
   cudnnFilterDescriptor_t filter = nullptr;
   cudnnConvolutionDescriptor_t convolution = nullptr;
+  cudnnTensorDescriptor_t half_input_desc = nullptr;
+  cudnnTensorDescriptor_t half_output_desc = nullptr;
+  cudnnFilterDescriptor_t half_filter = nullptr;
+  cudnnConvolutionDescriptor_t half_convolution = nullptr;
 };
 
 struct Model {
   ~Model();
-  void Init(int capacity);
-  std::vector<float> InitForTraining(int capacity, int seed, bool fused);
+  void Init(int capacity, bool fp16);
+  std::vector<float> InitForTraining(int capacity, int seed, bool fused,
+                                     bool fp16);
   void Forward(const float* images, int count);
   void Backward(const float* images, int count, bool combined);
   void Update(float lr);
@@ -63,6 +71,16 @@ struct Model {
   DeviceBuffer norm_grad;
 
  private:
+  void InitHalf(int capacity);
+  void ConvHalfForward(Convolution& layer, const float* input, float* output);
+  void ConvHalfBackward(Convolution& layer, const float* input,
+                        const float* grad, float* input_grad);
+  void* half_workspace = nullptr;
+  __half* half_input = nullptr;
+  __half* half_output = nullptr;
+  __half* half_weights = nullptr;
+  __half* half_result = nullptr;
+
   void ConvForward(Convolution& layer, const float* input, int count);
   void ConvBackward(Convolution& layer, const float* input, float* grad,
                     float* input_grad);

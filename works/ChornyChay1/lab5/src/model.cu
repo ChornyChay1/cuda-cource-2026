@@ -7,6 +7,11 @@
 namespace {
 constexpr float one = 1;
 constexpr float zero = 0;
+constexpr float grad_scale = 128;
+constexpr size_t half_workspace_bytes = 32 * 1024 * 1024;
+constexpr auto half_forward = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM;
+constexpr auto half_data = CUDNN_CONVOLUTION_BWD_DATA_ALGO_1;
+constexpr auto half_filter_grad = CUDNN_CONVOLUTION_BWD_FILTER_ALGO_1;
 
 void CheckBlas(cublasStatus_t status) {
   if (status != CUBLAS_STATUS_SUCCESS) {
@@ -81,6 +86,12 @@ Convolution::~Convolution() {
   if (!input_desc) {
     return;
   }
+  if (half_input_desc) {
+    cudnnDestroyTensorDescriptor(half_input_desc);
+    cudnnDestroyTensorDescriptor(half_output_desc);
+    cudnnDestroyFilterDescriptor(half_filter);
+    cudnnDestroyConvolutionDescriptor(half_convolution);
+  }
   cudnnDestroyTensorDescriptor(input_desc);
   cudnnDestroyTensorDescriptor(output_desc);
   cudnnDestroyTensorDescriptor(bias_desc);
@@ -121,6 +132,9 @@ void Convolution::SetBatch(int count) {
     if (pooled_desc) {
       SetTensor(pooled_desc, count, layer.out_channels, side / 2);
     }
+    if (half_input_desc) {
+      SetHalfBatch(count);
+    }
     batch = count;
   }
 }
@@ -130,6 +144,11 @@ float* Convolution::Output() {
 }
 
 Model::~Model() {
+  cudaFree(half_workspace);
+  cudaFree(half_input);
+  cudaFree(half_output);
+  cudaFree(half_weights);
+  cudaFree(half_result);
   if (!blas) {
     return;
   }
@@ -139,7 +158,7 @@ Model::~Model() {
   cublasDestroy(blas);
 }
 
-void Model::Init(int capacity) {
+void Model::Init(int capacity, bool fp16) {
   CheckBlas(cublasCreate(&blas));
   CheckBlas(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH));
   CheckDnn(cudnnCreate(&dnn));
@@ -172,10 +191,14 @@ void Model::Init(int capacity) {
   norm.Init(capacity);
   linear2.output.Allocate(capacity * 256);
   linear3.output.Allocate(capacity * classes);
+  if (fp16) {
+    InitHalf(capacity);
+  }
 }
 
-std::vector<float> Model::InitForTraining(int capacity, int seed, bool fused) {
-  Init(capacity);
+std::vector<float> Model::InitForTraining(int capacity, int seed, bool fused,
+                                          bool fp16) {
+  Init(capacity, fp16);
   std::mt19937 rng(seed);
   std::vector<float> initial(parameter_count, 0);
   for (const auto& convolution : conv) {
@@ -206,11 +229,15 @@ void Model::ConvForward(Convolution& conv_layer, const float* input,
   const Layer& layer = conv_layer.layer;
   float* output = layer.output.data;
   const auto desc = conv_layer.output_desc;
-  CheckDnn(cudnnConvolutionForward(
-      dnn, &one, conv_layer.input_desc, input, conv_layer.filter,
-      parameters.data + layer.weights, conv_layer.convolution,
-      CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &zero, desc,
-      output));
+  if (conv_layer.half_input_desc) {
+    ConvHalfForward(conv_layer, input, output);
+  } else {
+    CheckDnn(cudnnConvolutionForward(
+        dnn, &one, conv_layer.input_desc, input, conv_layer.filter,
+        parameters.data + layer.weights, conv_layer.convolution,
+        CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &zero, desc,
+        output));
+  }
   CheckDnn(cudnnAddTensor(dnn, &one, conv_layer.bias_desc,
                           parameters.data + layer.bias, &one, desc, output));
   CheckDnn(cudnnActivationForward(dnn, relu_desc, &one, desc, output, &zero,
@@ -241,6 +268,10 @@ void Model::ConvBackward(Convolution& conv_layer, const float* input,
   CheckDnn(cudnnConvolutionBackwardBias(dnn, &one, desc, grad, &zero,
                                         conv_layer.bias_desc,
                                         gradients.data + layer.bias));
+  if (conv_layer.half_input_desc) {
+    ConvHalfBackward(conv_layer, input, grad, input_grad);
+    return;
+  }
   CheckDnn(cudnnConvolutionBackwardFilter(
       dnn, &one, conv_layer.input_desc, input, desc, grad,
       conv_layer.convolution, CUDNN_CONVOLUTION_BWD_FILTER_ALGO_0, nullptr, 0,
@@ -332,4 +363,136 @@ void Model::Update(float lr) {
   Sgd<<<Blocks(parameter_count), block_size>>>(
       parameters.data, gradients.data, velocity.data, parameter_count, lr);
   CheckCuda(cudaGetLastError());
+}
+
+namespace {
+
+// A [sample][channel][pixel] index mapped to [sample][pixel][channel].
+// For a filter the sample index is the output channel and there are 9 pixels.
+__device__ int ChannelsLast(int i, int channels, int area) {
+  const int sample = i / (channels * area);
+  const int channel = i / area % channels;
+  return (sample * area + i % area) * channels + channel;
+}
+
+__global__ void PackHalf(const float* input, __half* output, int elements,
+                         int channels, int area, float scale) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < elements) {
+    output[ChannelsLast(i, channels, area)] = __float2half(input[i] * scale);
+  }
+}
+
+__global__ void UnpackHalf(const __half* input, float* output, int elements,
+                           int channels, int area, float scale) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < elements) {
+    output[i] = __half2float(input[ChannelsLast(i, channels, area)]) * scale;
+  }
+}
+
+void Pack(const float* input, __half* output, int count, int channels, int area,
+          float scale = 1) {
+  const int elements = count * channels * area;
+  PackHalf<<<Blocks(elements), block_size>>>(input, output, elements, channels,
+                                             area, scale);
+  CheckCuda(cudaGetLastError());
+}
+
+void Unpack(const __half* input, float* output, int count, int channels,
+            int area, float scale = 1) {
+  const int elements = count * channels * area;
+  UnpackHalf<<<Blocks(elements), block_size>>>(input, output, elements,
+                                               channels, area, scale);
+  CheckCuda(cudaGetLastError());
+}
+}  // namespace
+
+void Convolution::InitHalf() {
+  CheckDnn(cudnnCreateTensorDescriptor(&half_input_desc));
+  CheckDnn(cudnnCreateTensorDescriptor(&half_output_desc));
+  CheckDnn(cudnnCreateFilterDescriptor(&half_filter));
+  CheckDnn(cudnnSetFilter4dDescriptor(half_filter, CUDNN_DATA_HALF,
+                                      CUDNN_TENSOR_NHWC, layer.out_channels,
+                                      layer.in_channels, 3, 3));
+  CheckDnn(cudnnCreateConvolutionDescriptor(&half_convolution));
+  CheckDnn(cudnnSetConvolution2dDescriptor(half_convolution, 1, 1, 1, 1, 1, 1,
+                                           CUDNN_CROSS_CORRELATION,
+                                           CUDNN_DATA_FLOAT));
+  CheckDnn(cudnnSetConvolutionMathType(half_convolution, CUDNN_TENSOR_OP_MATH));
+}
+
+void Convolution::SetHalfBatch(int count) {
+  CheckDnn(cudnnSetTensor4dDescriptor(half_input_desc, CUDNN_TENSOR_NHWC,
+                                      CUDNN_DATA_HALF, count, layer.in_channels,
+                                      side, side));
+  CheckDnn(cudnnSetTensor4dDescriptor(half_output_desc, CUDNN_TENSOR_NHWC,
+                                      CUDNN_DATA_HALF, count,
+                                      layer.out_channels, side, side));
+}
+
+void Model::InitHalf(int capacity) {
+  int input_elements = 0;
+  int output_elements = 0;
+  int filter_elements = 0;
+  // Conv 1 has three input channels. The other four have multiples of eight.
+  for (int i = 1; i < 5; ++i) {
+    Convolution& layer = conv[i];
+    layer.InitHalf();
+    const int area = layer.side * layer.side;
+    input_elements =
+        std::max(input_elements, capacity * layer.layer.in_channels * area);
+    output_elements =
+        std::max(output_elements, capacity * layer.layer.out_channels * area);
+    filter_elements =
+        std::max(filter_elements, layer.layer.bias - layer.layer.weights);
+  }
+  CheckCuda(cudaMalloc(&half_input, input_elements * sizeof(__half)));
+  CheckCuda(cudaMalloc(&half_output, output_elements * sizeof(__half)));
+  CheckCuda(cudaMalloc(&half_weights, filter_elements * sizeof(__half)));
+  CheckCuda(cudaMalloc(&half_result, std::max(input_elements, filter_elements) *
+                                         sizeof(__half)));
+  CheckCuda(cudaMalloc(&half_workspace, half_workspace_bytes));
+}
+
+void Model::ConvHalfForward(Convolution& conv_layer, const float* input,
+                            float* output) {
+  const Layer& layer = conv_layer.layer;
+  const int area = conv_layer.side * conv_layer.side;
+  const int count = conv_layer.batch;
+  Pack(input, half_input, count, layer.in_channels, area);
+  Pack(parameters.data + layer.weights, half_weights, layer.out_channels,
+       layer.in_channels, 9);
+  CheckDnn(cudnnConvolutionForward(
+      dnn, &one, conv_layer.half_input_desc, half_input, conv_layer.half_filter,
+      half_weights, conv_layer.half_convolution, half_forward, half_workspace,
+      half_workspace_bytes, &zero, conv_layer.half_output_desc, half_output));
+  Unpack(half_output, output, count, layer.out_channels, area);
+}
+
+void Model::ConvHalfBackward(Convolution& conv_layer, const float* input,
+                             const float* grad, float* input_grad) {
+  const Layer& layer = conv_layer.layer;
+  const int area = conv_layer.side * conv_layer.side;
+  const int count = conv_layer.batch;
+  Pack(input, half_input, count, layer.in_channels, area);
+  // Scale only the FP16 part of backward and undo the scale in FP32.
+  Pack(grad, half_output, count, layer.out_channels, area, grad_scale);
+  CheckDnn(cudnnConvolutionBackwardFilter(
+      dnn, &one, conv_layer.half_input_desc, half_input,
+      conv_layer.half_output_desc, half_output, conv_layer.half_convolution,
+      half_filter_grad, half_workspace, half_workspace_bytes, &zero,
+      conv_layer.half_filter, half_result));
+  Unpack(half_result, gradients.data + layer.weights, layer.out_channels,
+         layer.in_channels, 9, 1 / grad_scale);
+
+  Pack(parameters.data + layer.weights, half_weights, layer.out_channels,
+       layer.in_channels, 9);
+  CheckDnn(cudnnConvolutionBackwardData(
+      dnn, &one, conv_layer.half_filter, half_weights,
+      conv_layer.half_output_desc, half_output, conv_layer.half_convolution,
+      half_data, half_workspace, half_workspace_bytes, &zero,
+      conv_layer.half_input_desc, half_result));
+  Unpack(half_result, input_grad, count, layer.in_channels, area,
+         1 / grad_scale);
 }

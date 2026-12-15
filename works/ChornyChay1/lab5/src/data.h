@@ -23,6 +23,7 @@ struct Options {
   float lr = 0.01f;
   int optimization = 2;
   bool profile = false;
+  bool fp16 = false;
 };
 
 struct Samples {

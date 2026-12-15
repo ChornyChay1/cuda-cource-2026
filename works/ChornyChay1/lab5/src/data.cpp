@@ -82,6 +82,8 @@ void SetOption(Options& options, const std::string& flag,
     options.lr = ReadRate(value);
   } else if (flag == "--opt") {
     options.optimization = ReadInt(value, 0, flag);
+  } else if (flag == "--precision" && (value == "fp32" || value == "fp16")) {
+    options.fp16 = value == "fp16";
   } else if (flag == "--profile" && (value == "0" || value == "1")) {
     options.profile = value == "1";
   } else {
@@ -113,6 +115,7 @@ void PrintHelp() {
          "times training stages.\n"
          "--opt 0 baseline, 1 fused loss, 2 also combined LayerNorm gradients "
          "(default).\n"
+         "--precision fp32|fp16 (default fp32). FP16 for Conv 2-5.\n"
          "Diagnostics: --mode scan reads text mask, writes indices. --mode "
          "step writes binary trace\n"
          "for first CIFAR batch. --mode ops reads and writes FP32 test arrays "

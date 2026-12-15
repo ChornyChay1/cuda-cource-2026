@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 
-def measure(directory, batch, opt, repeat):
-    log = directory / "results" / f"b{batch}-opt{opt}-{repeat}.txt"
+def measure(directory, batch, opt, repeat, precision="fp32"):
+    log = directory / "results" / f"b{batch}-opt{opt}-{precision}-{repeat}.txt"
     command = [
         "build/submission",
         "--mode",
@@ -21,6 +21,10 @@ def measure(directory, batch, opt, repeat):
         str(batch),
         "--opt",
         str(opt),
+        "--precision",
+        precision,
+        "--lr",
+        "0.002",
         "--epochs",
         "5",
         "--profile",
@@ -69,13 +73,16 @@ def benchmark(directory):
     ]
     print("B opt", *keys)
     for batch in (32, 64):
-        results = [[], [], []]
+        results = [[], [], [], []]
         for repeat in range(3):
-            for i in range(3):
-                opt = (i + repeat) % 3
-                results[opt].append(measure(directory, batch, opt, repeat))
+            for i in range(4):
+                variant = (i + repeat) % 4
+                precision = "fp16" if variant == 3 else "fp32"
+                results[variant].append(
+                    measure(directory, batch, min(variant, 2), repeat, precision)
+                )
         medians = []
-        for opt, runs in enumerate(results):
+        for opt, runs in enumerate(results[:3]):
             row = {key: statistics.median(run[key] for run in runs) for key in keys}
             row["peak_mib"] = max(run["peak_mib"] for run in runs) or "unknown"
             medians.append(row)
@@ -94,6 +101,13 @@ def benchmark(directory):
             "metrics_ms",
         ]
         print("Largest baseline stage:", max(stages, key=medians[0].get))
+
+        half = results[3]
+        row = {key: statistics.median(run[key] for run in half) for key in keys}
+        row["peak_mib"] = max(run["peak_mib"] for run in half) or "unknown"
+        print(batch, "2-fp16", *row.values(), flush=True)
+        for key in ("forward_ms", "backward_ms", "step_ms"):
+            print(f"B={batch} FP32/FP16 {key} speedup={medians[2][key] / row[key]:.4f}")
 
 
 if __name__ == "__main__":
