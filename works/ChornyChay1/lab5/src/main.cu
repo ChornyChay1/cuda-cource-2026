@@ -72,8 +72,19 @@ struct Epoch {
 
 // Event boundaries in the default stream. Only --profile waits after each step.
 struct Profile {
-  cudaEvent_t events[7] = {};
-  double times[6] = {};
+  enum Stage {
+    kBatchReady,
+    kUploadDone,
+    kForwardDone,
+    kLossDone,
+    kBackwardDone,
+    kUpdateDone,
+    kMetricsDone,
+    kStageCount,
+  };
+
+  cudaEvent_t events[kStageCount] = {};
+  double times[kStageCount - 1] = {};
   static constexpr int warmup = 5;
   int steps = 0;
   double prepare_ms = 0;
@@ -96,15 +107,15 @@ struct Profile {
     }
   }
 
-  void Mark(int index) {
+  void Mark(Stage stage) {
     if (active) {
-      if (index == 0 && steps >= warmup) {
+      if (stage == kBatchReady && steps >= warmup) {
         prepare_ms += Milliseconds(start);
       }
-      if (!events[index]) {
-        CheckCuda(cudaEventCreate(&events[index]));
+      if (!events[stage]) {
+        CheckCuda(cudaEventCreate(&events[stage]));
       }
-      CheckCuda(cudaEventRecord(events[index]));
+      CheckCuda(cudaEventRecord(events[stage]));
     }
   }
 
@@ -112,11 +123,11 @@ struct Profile {
     if (!active) {
       return;
     }
-    Mark(6);
-    CheckCuda(cudaEventSynchronize(events[6]));
+    Mark(kMetricsDone);
+    CheckCuda(cudaEventSynchronize(events[kMetricsDone]));
     if (steps >= warmup) {
       step_ms += Milliseconds(start);
-      for (int i = 0; i < 6; ++i) {
+      for (int i = 0; i < kMetricsDone; ++i) {
         float ms = 0;
         CheckCuda(cudaEventElapsedTime(&ms, events[i], events[i + 1]));
         times[i] += ms;
@@ -131,12 +142,12 @@ struct Profile {
     }
     const int measured = steps - warmup;
     std::cout << "steps=" << measured << " prepare_ms=" << prepare_ms / measured
-              << " h2d_ms=" << times[0] / measured
-              << " forward_ms=" << times[1] / measured
-              << " loss_ms=" << times[2] / measured
-              << " backward_ms=" << times[3] / measured
-              << " update_ms=" << times[4] / measured
-              << " metrics_ms=" << times[5] / measured
+              << " h2d_ms=" << times[kBatchReady] / measured
+              << " forward_ms=" << times[kUploadDone] / measured
+              << " loss_ms=" << times[kForwardDone] / measured
+              << " backward_ms=" << times[kLossDone] / measured
+              << " update_ms=" << times[kBackwardDone] / measured
+              << " metrics_ms=" << times[kUpdateDone] / measured
               << " step_ms=" << step_ms / measured << '\n';
   }
 };
@@ -160,20 +171,20 @@ struct Runner {
       const int count = std::min(options.batch, samples.Size() - begin);
       samples.Batch(begin, count, batch.images_host.data(),
                     batch.labels_host.data(), augmentation_rng);
-      profile.Mark(0);
+      profile.Mark(Profile::kBatchReady);
       batch.Upload(count);
-      profile.Mark(1);
+      profile.Mark(Profile::kUploadDone);
       model.Forward(batch.images_device.data, count);
-      profile.Mark(2);
+      profile.Mark(Profile::kForwardDone);
       model.loss.Compute(model.linear3.output.data, batch.labels_device.data,
                          count, epoch.losses.data + begin, train);
-      profile.Mark(3);
+      profile.Mark(Profile::kLossDone);
       if (train) {
         model.Backward(batch.images_device.data, count,
                        options.optimization == 2);
-        profile.Mark(4);
+        profile.Mark(Profile::kBackwardDone);
         model.Update(lr);
-        profile.Mark(5);
+        profile.Mark(Profile::kUpdateDone);
       }
       Predict(model.linear3.output.data, count, epoch.predictions.data + begin);
       profile.Finish();
