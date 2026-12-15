@@ -82,6 +82,8 @@ void SetOption(Options& options, const std::string& flag,
     options.lr = ReadRate(value);
   } else if (flag == "--opt") {
     options.optimization = ReadInt(value, 0, flag);
+  } else if (flag == "--augment" && (value == "0" || value == "1")) {
+    options.augment = value == "1";
   } else if (flag == "--precision" && (value == "fp32" || value == "fp16")) {
     options.fp16 = value == "fp16";
   } else if (flag == "--profile" && (value == "0" || value == "1")) {
@@ -116,6 +118,7 @@ void PrintHelp() {
          "--opt 0 baseline, 1 fused loss, 2 also combined LayerNorm gradients "
          "(default).\n"
          "--precision fp32|fp16 (default fp32). FP16 for Conv 2-5.\n"
+         "--augment 0|1 (default 0). Random flip and crop during training.\n"
          "Diagnostics: --mode scan reads text mask, writes indices. --mode "
          "step writes binary trace\n"
          "for first CIFAR batch. --mode ops reads and writes FP32 test arrays "
@@ -156,13 +159,41 @@ int Samples::Label(int index) const {
   return records[order[index] * record_size + 1];
 }
 
+namespace {
+void AugmentImage(const unsigned char* image, float* output,
+                  std::mt19937& rng) {
+  std::uniform_int_distribution<int> shift(-4, 4);
+  const int shift_x = shift(rng);
+  const int shift_y = shift(rng);
+  const bool flip = std::bernoulli_distribution(0.5)(rng);
+
+  for (int i = 0; i < pixels; ++i) {
+    const int channel = i / 1024;
+    const int x = i % 32 + shift_x;
+    const int y = i / 32 % 32 + shift_y;
+    if (x < 0 || x >= 32 || y < 0 || y >= 32) {
+      output[i] = 0;
+    } else {
+      const int source_x = flip ? 31 - x : x;
+      output[i] = image[channel * 1024 + y * 32 + source_x] / 127.5f - 1.0f;
+    }
+  }
+}
+}  // namespace
+
 void Samples::Batch(int begin, int count, float* images_host,
-                    float* labels_host) const {
+                    float* labels_host, std::mt19937* augmentation_rng) const {
   for (int i = 0; i < count; ++i) {
     const int offset = order[begin + i] * record_size;
     labels_host[i] = records[offset + 1];
-    for (int j = 0; j < pixels; ++j) {
-      images_host[i * pixels + j] = records[offset + 2 + j] / 127.5f - 1.0f;
+    const unsigned char* image = records.data() + offset + 2;
+    float* output = images_host + i * pixels;
+    if (augmentation_rng) {
+      AugmentImage(image, output, *augmentation_rng);
+    } else {
+      for (int j = 0; j < pixels; ++j) {
+        output[j] = image[j] / 127.5f - 1.0f;
+      }
     }
   }
 }

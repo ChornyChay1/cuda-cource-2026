@@ -153,13 +153,13 @@ struct Runner {
   }
 
   Metrics RunEpoch(const Samples& samples, const Options& options, bool train,
-                   float lr = 0) {
+                   float lr = 0, std::mt19937* augmentation_rng = nullptr) {
     profile.active = options.profile && train;
     for (int begin = 0; begin < samples.Size(); begin += options.batch) {
       profile.Begin();
       const int count = std::min(options.batch, samples.Size() - begin);
       samples.Batch(begin, count, batch.images_host.data(),
-                    batch.labels_host.data());
+                    batch.labels_host.data(), augmentation_rng);
       profile.Mark(0);
       batch.Upload(count);
       profile.Mark(1);
@@ -243,6 +243,7 @@ void RunTrain(const Options& options, Samples& samples) {
   const int epochs =
       options.epochs ? options.epochs : 1 + (min_updates - 1) / batches;
   std::mt19937 rng(options.seed);
+  std::mt19937 augmentation_rng(options.seed);
   const auto start = Clock::now();
   for (int epoch = 0; epoch < epochs; ++epoch) {
     std::shuffle(samples.order.begin(), samples.order.end(), rng);
@@ -253,7 +254,9 @@ void RunTrain(const Options& options, Samples& samples) {
     if (epoch >= 0.85 * epochs) {
       lr *= 0.2f;
     }
-    const Metrics train = training.RunEpoch(samples, options, true, lr);
+    const Metrics train =
+        training.RunEpoch(samples, options, true, lr,
+                          options.augment ? &augmentation_rng : nullptr);
     std::cout << "epoch=" << epoch + 1 << " lr=" << lr
               << " train_loss=" << train.loss
               << " train_acc=" << train.accuracy;

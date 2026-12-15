@@ -1,5 +1,6 @@
 #pragma once
 
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -24,6 +25,7 @@ struct Options {
   int optimization = 2;
   bool profile = false;
   bool fp16 = false;
+  bool augment = false;
 };
 
 struct Samples {
@@ -31,8 +33,8 @@ struct Samples {
   std::vector<int> order;
   int Size() const;
   int Label(int index) const;
-  void Batch(int begin, int count, float* images_host,
-             float* labels_host) const;
+  void Batch(int begin, int count, float* images_host, float* labels_host,
+             std::mt19937* augmentation_rng = nullptr) const;
 };
 
 void PrintHelp();

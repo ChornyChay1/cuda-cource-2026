@@ -45,11 +45,17 @@ def read(path):
     return data
 
 
-def batch(data, device="cpu"):
+def batch(data, device="cpu", augmentation_rng=None):
     images = torch.from_numpy(data[:, 2:].copy()).reshape(-1, 3, 32, 32)
-    return (images.float() / 127.5 - 1).to(device), torch.tensor(
-        data[:, 1], device=device, dtype=torch.long
-    )
+    images = images.float() / 127.5 - 1
+    if augmentation_rng is not None:
+        padded = F.pad(images, (4, 4, 4, 4))
+        for i, (y, x) in enumerate(augmentation_rng.integers(0, 9, (len(images), 2))):
+            source = padded[i]
+            if augmentation_rng.integers(2):
+                source = source.flip(-1)
+            images[i] = source[:, y : y + 32, x : x + 32]
+    return images.to(device), torch.tensor(data[:, 1], device=device, dtype=torch.long)
 
 
 def load_initial(model, trace):
@@ -57,14 +63,14 @@ def load_initial(model, trace):
     nn.utils.vector_to_parameters(torch.from_numpy(weights), model.parameters())
 
 
-def run_epoch(model, data, size, device, optimizer=None):
+def run_epoch(model, data, size, device, optimizer=None, augmentation_rng=None):
     training = optimizer is not None
     model.train(training)
     loss_sum = torch.zeros((), device=device)
     correct = torch.zeros((), device=device)
     with torch.set_grad_enabled(training):
         for begin in range(0, len(data), size):
-            x, y = batch(data[begin : begin + size], device)
+            x, y = batch(data[begin : begin + size], device, augmentation_rng)
             prediction = model(x)
             loss = F.cross_entropy(prediction, y)
             if training:
@@ -80,6 +86,7 @@ def train(args):
     torch.backends.cudnn.allow_tf32 = False
     torch.manual_seed(args.seed)
     rng = np.random.default_rng(args.seed)
+    augmentation_rng = np.random.default_rng(args.seed) if args.augment else None
     train_data = read(args.directory / "train.bin")
     val = read(args.directory / "val.bin")
     model = network()
@@ -91,7 +98,9 @@ def train(args):
         lr = args.lr * 0.2 ** ((epoch >= 0.6 * args.epochs) + (epoch >= 0.85 * args.epochs))
         optimizer.param_groups[0]["lr"] = lr
         rng.shuffle(train_data)
-        loss, acc = run_epoch(model, train_data, args.batch, args.device, optimizer)
+        loss, acc = run_epoch(
+            model, train_data, args.batch, args.device, optimizer, augmentation_rng
+        )
         val_loss, val_acc = run_epoch(model, val, args.batch, args.device)
         print(
             f"epoch={epoch + 1} train_loss={loss:.6f} train_acc={acc:.6f} "
@@ -112,4 +121,5 @@ if __name__ == "__main__":
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--lr", type=float, default=0.01)
+    parser.add_argument("--augment", type=int, choices=(0, 1), default=0)
     train(parser.parse_args())
