@@ -59,6 +59,10 @@ def cli(root):
     for data in (b"", b"invalid", bytes(6382232)):
         ckpt.write_bytes(data)
         call(*args, expected=2)
+    # On Linux a backslash is a valid filename character.
+    unusual = root / "test\\data.bin"
+    unusual.write_bytes(valid)
+    call("--input", unusual, "--output", ckpt, expected=1)
     os.link(ckpt, dst)
     call(*args, expected=1)
     call(*args, "--mode", "train", expected=1)
@@ -155,6 +159,23 @@ def operations(root, gpu, count):
     print(f"LayerNorm, CE and finite differences passed B={count}, CUDA={gpu}")
 
 
+def check_initial_weights(model):
+    for layer in model:
+        if isinstance(layer, torch.nn.LayerNorm):
+            assert torch.all(layer.weight == 1) and torch.all(layer.bias == 0)
+        if not isinstance(layer, (torch.nn.Conv2d, torch.nn.Linear)):
+            continue
+        fan_in = layer.weight[0].numel()
+        expected_std = (2 / fan_in) ** 0.5
+        weights = layer.weight.detach() / expected_std
+        assert torch.all(layer.bias == 0)
+        assert abs(weights.mean().item()) < 0.15, layer
+        assert abs(weights.std().item() - 1) < 0.1, layer
+        # A uniform distribution with the same variance ends at sqrt(3) sigma.
+        assert (weights.abs() > 2).any(), layer
+    print("He normal and initial biases passed")
+
+
 def full_step(root, gpu):
     data = synthetic(5, 42)
     src, dst = root / "batch.bin", root / "step"
@@ -164,6 +185,7 @@ def full_step(root, gpu):
     if gpu:
         call("--mode", "step", "--input", src, "--output", dst, "--opt", 0)
         load_initial(model, dst)
+    check_initial_weights(model)
     pooled = model[:13](x)
     hidden = model[13:17](pooled)
     logits = model[17:](hidden)
@@ -173,7 +195,8 @@ def full_step(root, gpu):
     grads = torch.cat([p.grad.flatten() for p in model.parameters()])
     if gpu:
         for opt in range(3):
-            call("--mode", "step", "--input", src, "--output", dst, "--opt", opt)
+            if opt:
+                call("--mode", "step", "--input", src, "--output", dst, "--opt", opt)
             with dst.open("rb") as file:
                 for t in [params, pooled, hidden, logits, losses, grads, params - 0.01 * grads]:
                     compare(np.fromfile(file, np.float32, t.numel()), t, 5e-4)
@@ -203,11 +226,15 @@ def overfit(root, gpu):
         assert 0 < len(saved) <= 128 * 1024**2
         for data in (train, test):
             src.write_bytes(data.tobytes())
-            call("--input", src, "--output", dst)
+            log = call("--input", src, "--output", dst)
             result = dst.read_bytes()
             call("--input", src, "--output", dst, "--mode", "eval")
             assert result == dst.read_bytes() and ckpt.read_bytes() == saved
-            acc = np.mean(np.loadtxt(dst, dtype=int) == data[:, 1])
+            predictions = np.loadtxt(dst, dtype=int)
+            assert predictions.shape == (len(data),)
+            mistakes = np.flatnonzero(predictions != data[:, 1])
+            assert f"errors={len(mistakes)}" in log.split()
+            acc = 1 - len(mistakes) / len(data)
             print(f"CUDA N={len(data)} accuracy={acc:.4f}")
             assert acc >= 0.9
         # Evaluation may only use labels for metrics and error indices.

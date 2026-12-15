@@ -6,12 +6,13 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 
 namespace {
 
 std::string CheckpointPath(const std::string& input) {
-  return input.substr(0, input.find_last_of("/\\") + 1) + "model.ckpt";
+  return input.substr(0, input.rfind('/') + 1) + "model.ckpt";
 }
 
 bool SameFile(const std::string& a, const std::string& b) {
@@ -166,7 +167,8 @@ void Samples::Batch(int begin, int count, float* images_host,
 Samples ReadSamples(const std::string& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   const std::streamoff bytes = file.tellg();
-  if (bytes <= 0 || bytes % record_size != 0 || bytes > 2147483647) {
+  if (bytes <= 0 || bytes % record_size != 0 ||
+      bytes > std::numeric_limits<int>::max()) {
     throw InputError("Invalid CIFAR-100 file: " + path);
   }
   Samples samples;

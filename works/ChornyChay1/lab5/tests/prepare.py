@@ -26,7 +26,8 @@ def prepare(source, target):
     data[train].tofile(target / "train.bin")
     data[val].tofile(target / "val.bin")
     test.tofile(target / "test.bin")
-    data[train[:32]].tofile(target / "tiny.bin")
+    (target / "tiny").mkdir(exist_ok=True)
+    data[train[:32]].tofile(target / "tiny" / "train.bin")
     data[train[:2048]].tofile(target / "profile.bin")
 
 

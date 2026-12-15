@@ -39,12 +39,12 @@ struct LayerNorm {
 };
 
 struct CrossEntropy {
-  void Init(int capacity);
-  void Compute(const float* logits, const float* labels, int count, bool fused);
+  void Init(int capacity, bool fused);
+  void Compute(const float* logits, const float* labels, int count,
+               float* losses, bool backward = true);
 
   DeviceBuffer probabilities;
   DeviceBuffer gradient;
-  DeviceBuffer losses;
 };
 
 void Predict(const float* logits, int count, float* predictions);

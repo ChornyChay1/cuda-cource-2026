@@ -19,14 +19,15 @@ export OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
 python -u tests/check.py | tee "$results/check.txt"
 
 source_dir=${1:-build/cifar-100-binary}
-if [[ $# == 0 && ! -f "$source_dir/train.bin" ]]; then
+if [[ $# == 0 && ( ! -f "$source_dir/train.bin" || ! -f "$source_dir/test.bin" ) ]]; then
   curl -fL --retry 3 -o build/cifar.tar.gz https://www.cs.toronto.edu/~kriz/cifar-100-binary.tar.gz
   tar -xzf build/cifar.tar.gz -C build cifar-100-binary/{train,test}.bin
 fi
 python tests/prepare.py "$source_dir" "$data"
 build/submission --mode step --input "$data/train.bin" --batch 1 --output "$data/initial.trace"
-build/submission --mode train --input "$data/tiny.bin" --epochs 100 --output "$data/model.ckpt" > "$results/tiny.txt"
-build/submission --input "$data/tiny.bin" --output "$data/tiny.txt" | tee -a "$results/tiny.txt"
+tiny=$data/tiny
+build/submission --mode train --input "$tiny/train.bin" --epochs 100 --output "$tiny/model.ckpt" > "$results/tiny.txt"
+build/submission --input "$tiny/train.bin" --output "$tiny/predictions.txt" | tee -a "$results/tiny.txt"
 python -u tests/benchmark.py | tee "$results/profile.txt"
 build/submission --mode train --input "$data/train.bin" --val "$data/val.bin" \
   --epochs 30 --output "$data/model.ckpt" | tee "$results/train.txt"

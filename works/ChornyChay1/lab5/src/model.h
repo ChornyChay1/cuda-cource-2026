@@ -11,10 +11,11 @@
 constexpr int flattened = 128 * 4 * 4;
 
 struct Layer {
-  void Init(int inputs, int outputs, std::vector<float>& parameters,
-            std::mt19937& rng);
+  void Init(int inputs, int outputs, int& offset, int kernel = 1);
+  void InitWeights(float* parameters, std::mt19937& rng) const;
   int in_channels = 0;
   int out_channels = 0;
+  int fan_in = 0;
   int weights = 0;
   int bias = 0;
   DeviceBuffer output;
@@ -23,7 +24,7 @@ struct Layer {
 struct Convolution {
   ~Convolution();
   void Init(int capacity, int inputs, int outputs, int size, bool pool,
-            std::vector<float>& parameters, std::mt19937& rng);
+            int& offset);
   void SetBatch(int count);
   float* Output();
 
@@ -41,7 +42,8 @@ struct Convolution {
 
 struct Model {
   ~Model();
-  std::vector<float> Init(int capacity, int seed);
+  void Init(int capacity);
+  std::vector<float> InitForTraining(int capacity, int seed, bool fused);
   void Forward(const float* images, int count);
   void Backward(const float* images, int count, bool combined);
   void Update(float lr);
@@ -61,7 +63,6 @@ struct Model {
   DeviceBuffer norm_grad;
 
  private:
-  void AllocateBuffers(int capacity);
   void ConvForward(Convolution& layer, const float* input, int count);
   void ConvBackward(Convolution& layer, const float* input, float* grad,
                     float* input_grad);

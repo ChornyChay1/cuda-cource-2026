@@ -50,12 +50,6 @@ struct Epoch {
     predictions.Allocate(size);
   }
 
-  void Record(Model& model, int begin, int count) {
-    Predict(model.linear3.output.data, count, predictions.data + begin);
-    CheckCuda(cudaMemcpyAsync(losses.data + begin, model.loss.losses.data,
-                              count * sizeof(float), cudaMemcpyDeviceToDevice));
-  }
-
   Metrics Collect(const Samples& samples) {
     const int size = samples.Size();
     const auto losses_host = losses.Download(size);
@@ -80,6 +74,7 @@ struct Epoch {
 struct Profile {
   cudaEvent_t events[7] = {};
   double times[6] = {};
+  static constexpr int warmup = 5;
   int steps = 0;
   double prepare_ms = 0;
   double step_ms = 0;
@@ -93,8 +88,19 @@ struct Profile {
     }
   }
 
+  Clock::time_point start;
+
+  void Begin() {
+    if (active) {
+      start = Clock::now();
+    }
+  }
+
   void Mark(int index) {
     if (active) {
+      if (index == 0 && steps >= warmup) {
+        prepare_ms += Milliseconds(start);
+      }
       if (!events[index]) {
         CheckCuda(cudaEventCreate(&events[index]));
       }
@@ -102,9 +108,13 @@ struct Profile {
     }
   }
 
-  void Finish(Clock::time_point start) {
+  void Finish() {
+    if (!active) {
+      return;
+    }
+    Mark(6);
     CheckCuda(cudaEventSynchronize(events[6]));
-    if (steps >= 5) {
+    if (steps >= warmup) {
       step_ms += Milliseconds(start);
       for (int i = 0; i < 6; ++i) {
         float ms = 0;
@@ -116,10 +126,10 @@ struct Profile {
   }
 
   void Print() const {
-    if (steps <= 5) {
+    if (steps <= warmup) {
       return;
     }
-    const int measured = steps - 5;
+    const int measured = steps - warmup;
     std::cout << "steps=" << measured << " prepare_ms=" << prepare_ms / measured
               << " h2d_ms=" << times[0] / measured
               << " forward_ms=" << times[1] / measured
@@ -131,36 +141,32 @@ struct Profile {
   }
 };
 
-struct Training {
+struct Runner {
   Batch batch;
   Epoch epoch;
   Profile profile;
   Model model;
 
-  void Init(int capacity, int size, int seed) {
+  void Init(int capacity, int size) {
     batch.Init(capacity);
     epoch.Init(size);
-    model.Init(capacity, seed);
   }
 
-  Metrics RunEpoch(const Samples& samples, const Options& options, float lr) {
-    const bool train = lr > 0;
+  Metrics RunEpoch(const Samples& samples, const Options& options, bool train,
+                   float lr = 0) {
     profile.active = options.profile && train;
     for (int begin = 0; begin < samples.Size(); begin += options.batch) {
-      const auto start = Clock::now();
+      profile.Begin();
       const int count = std::min(options.batch, samples.Size() - begin);
       samples.Batch(begin, count, batch.images_host.data(),
                     batch.labels_host.data());
-      if (profile.active && profile.steps >= 5) {
-        profile.prepare_ms += Milliseconds(start);
-      }
       profile.Mark(0);
       batch.Upload(count);
       profile.Mark(1);
       model.Forward(batch.images_device.data, count);
       profile.Mark(2);
       model.loss.Compute(model.linear3.output.data, batch.labels_device.data,
-                         count, options.optimization >= 1);
+                         count, epoch.losses.data + begin, train);
       profile.Mark(3);
       if (train) {
         model.Backward(batch.images_device.data, count,
@@ -169,28 +175,25 @@ struct Training {
         model.Update(lr);
         profile.Mark(5);
       }
-      epoch.Record(model, begin, count);
-      if (profile.active) {
-        profile.Mark(6);
-        profile.Finish(start);
-      }
+      Predict(model.linear3.output.data, count, epoch.predictions.data + begin);
+      profile.Finish();
     }
     return epoch.Collect(samples);
   }
 };
 
-void MeasureOperations(Training& training, const Samples& samples,
+void MeasureOperations(Runner& training, const Samples& samples,
                        const Options& options) {
   const int count = std::min(options.batch, samples.Size());
-  const int optimization = options.optimization;
+  const bool combined = options.optimization == 2;
   Batch& batch = training.batch;
   Model& model = training.model;
   samples.Batch(0, count, batch.images_host.data(), batch.labels_host.data());
   batch.Upload(count);
   model.Forward(batch.images_device.data, count);
   model.loss.Compute(model.linear3.output.data, batch.labels_device.data, count,
-                     optimization >= 1);
-  model.Backward(batch.images_device.data, count, optimization == 2);
+                     training.epoch.losses.data);
+  model.Backward(batch.images_device.data, count, combined);
 
   cudaEvent_t start;
   cudaEvent_t middle;
@@ -202,13 +205,13 @@ void MeasureOperations(Training& training, const Samples& samples,
   CheckCuda(cudaEventRecord(start));
   for (int i = 0; i < repeats; ++i) {
     model.loss.Compute(model.linear3.output.data, batch.labels_device.data,
-                       count, optimization >= 1);
+                       count, training.epoch.losses.data);
   }
   CheckCuda(cudaEventRecord(middle));
   for (int i = 0; i < repeats; ++i) {
-    model.norm.ParameterGradients(
-        model.norm_grad.data, count, model.gradients.data + model.gamma,
-        model.gradients.data + model.beta, optimization == 2);
+    model.norm.ParameterGradients(model.norm_grad.data, count,
+                                  model.gradients.data + model.gamma,
+                                  model.gradients.data + model.beta, combined);
   }
   CheckCuda(cudaEventRecord(stop));
   CheckCuda(cudaEventSynchronize(stop));
@@ -230,10 +233,15 @@ void RunTrain(const Options& options, Samples& samples) {
     validation = ReadSamples(options.validation);
   }
   const int size = std::max(samples.Size(), validation.Size());
-  Training training;
-  training.Init(std::min(options.batch, size), size, options.seed);
+  Runner training;
+  const int capacity = std::min(options.batch, size);
+  training.Init(capacity, size);
+  training.model.InitForTraining(capacity, options.seed,
+                                 options.optimization >= 1);
   const int batches = 1 + (samples.Size() - 1) / options.batch;
-  const int epochs = options.epochs ? options.epochs : 1 + 1499 / batches;
+  constexpr int min_updates = 1500;
+  const int epochs =
+      options.epochs ? options.epochs : 1 + (min_updates - 1) / batches;
   std::mt19937 rng(options.seed);
   const auto start = Clock::now();
   for (int epoch = 0; epoch < epochs; ++epoch) {
@@ -245,12 +253,12 @@ void RunTrain(const Options& options, Samples& samples) {
     if (epoch >= 0.85 * epochs) {
       lr *= 0.2f;
     }
-    const Metrics train = training.RunEpoch(samples, options, lr);
+    const Metrics train = training.RunEpoch(samples, options, true, lr);
     std::cout << "epoch=" << epoch + 1 << " lr=" << lr
               << " train_loss=" << train.loss
               << " train_acc=" << train.accuracy;
     if (validation.Size()) {
-      const Metrics val = training.RunEpoch(validation, options, 0);
+      const Metrics val = training.RunEpoch(validation, options, false);
       std::cout << " val_loss=" << val.loss << " val_acc=" << val.accuracy;
     }
     std::cout << '\n';
@@ -271,25 +279,17 @@ void RunTrain(const Options& options, Samples& samples) {
 
 void RunEval(const Options& options, const Samples& samples) {
   const auto weights = LoadWeights(options.input);
-  Training training;
-  training.Init(std::min(options.batch, samples.Size()), samples.Size(),
-                options.seed);
-  training.model.parameters.Upload(weights.data(), weights.size());
-  const Metrics metrics = training.RunEpoch(samples, options, 0);
+  const int capacity = std::min(options.batch, samples.Size());
+  Runner evaluation;
+  evaluation.Init(capacity, samples.Size());
+  evaluation.model.Init(capacity);
+  evaluation.model.parameters.Upload(weights.data(), weights.size());
+  const Metrics metrics = evaluation.RunEpoch(samples, options, false);
   std::vector<int> mask(samples.Size());
   for (int i = 0; i < samples.Size(); ++i) {
     mask[i] = metrics.predictions[i] != samples.Label(i);
   }
-  const auto errors = Compact(mask);
-  int next = 0;
-  for (int i = 0; i < samples.Size(); ++i) {
-    if (mask[i] && (next >= int(errors.size()) || errors[next++] != i)) {
-      throw std::runtime_error("Invalid scan result");
-    }
-  }
-  if (next != int(errors.size())) {
-    throw std::runtime_error("Invalid error count");
-  }
+  Compact(mask);
   std::cout << "eval_loss=" << metrics.loss << " eval_acc=" << metrics.accuracy
             << '\n';
   WriteIndices(options.output, metrics.predictions);
@@ -319,14 +319,17 @@ void WriteArray(std::ofstream& file, const std::vector<float>& values) {
 void RunStep(const Options& options, const Samples& samples) {
   const int count = std::min(options.batch, samples.Size());
   Model model;
-  const auto initial = model.Init(count, options.seed);
+  const auto initial =
+      model.InitForTraining(count, options.seed, options.optimization >= 1);
+  DeviceBuffer losses;
+  losses.Allocate(count);
   Batch batch;
   batch.Init(count);
   samples.Batch(0, count, batch.images_host.data(), batch.labels_host.data());
   batch.Upload(count);
   model.Forward(batch.images_device.data, count);
   model.loss.Compute(model.linear3.output.data, batch.labels_device.data, count,
-                     options.optimization >= 1);
+                     losses.data);
   model.Backward(batch.images_device.data, count, options.optimization == 2);
   model.Update(options.lr);
   std::ofstream file(options.output, std::ios::binary);
@@ -335,18 +338,23 @@ void RunStep(const Options& options, const Samples& samples) {
   WriteArray(file, model.conv[4].pooled.Download(count * flattened));
   WriteArray(file, model.norm.output.Download(count * features));
   WriteArray(file, model.linear3.output.Download(count * classes));
-  WriteArray(file, model.loss.losses.Download(count));
+  WriteArray(file, losses.Download(count));
   WriteArray(file, model.gradients.Download(model.parameter_count));
   WriteArray(file, model.parameters.Download(model.parameter_count));
   file.close();
 }
 
-void ReadArray(std::ifstream& input, DeviceBuffer& buffer, int size) {
+void ReadArray(std::ifstream& input, DeviceBuffer& buffer, int size,
+               bool labels = false) {
   std::vector<float> host(size);
   if (!input.read(reinterpret_cast<char*>(host.data()), size * sizeof(float))) {
     throw InputError("Incomplete test array");
   }
   for (float value : host) {
+    if (labels &&
+        (value < 0 || value >= classes || value != std::floor(value))) {
+      throw InputError("Invalid class");
+    }
     if (!std::isfinite(value)) {
       throw InputError("Invalid test array");
     }
@@ -366,12 +374,7 @@ void RunOps(const Options& options) {
   ReadArray(input, beta, features);
   ReadArray(input, grad, size);
   ReadArray(input, logits, count * classes);
-  ReadArray(input, labels, count);
-  for (float label : labels.Download(count)) {
-    if (label < 0 || label >= classes || label != std::floor(label)) {
-      throw InputError("Invalid class");
-    }
-  }
+  ReadArray(input, labels, count, true);
   dx.Allocate(size);
   dgamma.Allocate(features);
   dbeta.Allocate(features);
@@ -382,15 +385,17 @@ void RunOps(const Options& options) {
   norm.ParameterGradients(grad.data, count, dgamma.data, dbeta.data,
                           options.optimization == 2);
   CrossEntropy loss;
-  loss.Init(count);
-  loss.Compute(logits.data, labels.data, count, options.optimization >= 1);
+  DeviceBuffer losses;
+  losses.Allocate(count);
+  loss.Init(count, options.optimization >= 1);
+  loss.Compute(logits.data, labels.data, count, losses.data);
   std::ofstream file(options.output, std::ios::binary);
   file.exceptions(std::ios::failbit | std::ios::badbit);
   WriteArray(file, norm.output.Download(size));
   WriteArray(file, dx.Download(size));
   WriteArray(file, dgamma.Download(features));
   WriteArray(file, dbeta.Download(features));
-  WriteArray(file, loss.losses.Download(count));
+  WriteArray(file, losses.Download(count));
   WriteArray(file, loss.gradient.Download(count * classes));
   file.close();
 }

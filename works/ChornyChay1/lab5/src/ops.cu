@@ -123,7 +123,8 @@ __global__ void CombinedGradients(const float* grad, const float* normalized,
   }
 }
 
-// With probabilities == nullptr, write dL/dlogits directly.
+// Evaluation only needs the loss. Training also writes probabilities or
+// dL/dlogits.
 __global__ void SoftmaxLoss(const float* logits, const float* labels, int count,
                             float* losses, float* probabilities,
                             float* gradient) {
@@ -138,7 +139,7 @@ __global__ void SoftmaxLoss(const float* logits, const float* labels, int count,
   if (column == target) {
     losses[row] = (maximum - value) + logf(denominator);
   }
-  if (column < classes) {
+  if (column < classes && gradient) {
     const float probability = numerator / denominator;
     if (probabilities) {
       probabilities[i] = probability;
@@ -209,19 +210,20 @@ void LayerNorm::ParameterGradients(const float* grad, int count,
   CheckCuda(cudaGetLastError());
 }
 
-void CrossEntropy::Init(int capacity) {
-  probabilities.Allocate(capacity * classes);
+void CrossEntropy::Init(int capacity, bool fused) {
+  if (!fused) {
+    probabilities.Allocate(capacity * classes);
+  }
   gradient.Allocate(capacity * classes);
-  losses.Allocate(capacity);
 }
 
 void CrossEntropy::Compute(const float* logits, const float* labels, int count,
-                           bool fused) {
-  SoftmaxLoss<<<count, 128>>>(logits, labels, count, losses.data,
-                              fused ? nullptr : probabilities.data,
-                              gradient.data);
+                           float* losses, bool backward) {
+  float* grad = backward ? gradient.data : nullptr;
+  SoftmaxLoss<<<count, 128>>>(logits, labels, count, losses, probabilities.data,
+                              grad);
   CheckCuda(cudaGetLastError());
-  if (!fused) {
+  if (backward && probabilities.data) {
     LossBackward<<<Blocks(count * classes), block_size>>>(
         probabilities.data, labels, count, gradient.data);
     CheckCuda(cudaGetLastError());

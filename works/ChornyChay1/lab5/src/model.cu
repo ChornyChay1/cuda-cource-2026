@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -59,14 +60,18 @@ void SetTensor(cudnnTensorDescriptor_t desc, int count, int channels,
 }  // namespace
 
 // Weights and biases occupy consecutive ranges in one checkpoint.
-void Layer::Init(int inputs, int outputs, std::vector<float>& parameters,
-                 std::mt19937& rng) {
+void Layer::Init(int inputs, int outputs, int& offset, int kernel) {
   in_channels = inputs;
   out_channels = outputs;
-  weights = parameters.size();
-  bias = weights + inputs * outputs;
-  parameters.resize(bias + outputs, 0);
-  std::normal_distribution<float> normal(0, std::sqrt(2.0f / inputs));
+  fan_in = inputs * kernel * kernel;
+  weights = offset;
+  bias = weights + fan_in * outputs;
+  offset = bias + outputs;
+}
+
+void Layer::InitWeights(float* parameters, std::mt19937& rng) const {
+  // He normal. One convolution filter has inputs * kernel * kernel weights.
+  std::normal_distribution<float> normal(0, std::sqrt(2.0f / fan_in));
   for (int i = weights; i < bias; ++i) {
     parameters[i] = normal(rng);
   }
@@ -87,11 +92,9 @@ Convolution::~Convolution() {
 }
 
 void Convolution::Init(int capacity, int inputs, int outputs, int size,
-                       bool pool, std::vector<float>& parameters,
-                       std::mt19937& rng) {
+                       bool pool, int& offset) {
   side = size;
-  layer.Init(inputs * 3 * 3, outputs, parameters, rng);
-  layer.in_channels = inputs;
+  layer.Init(inputs, outputs, offset, 3);
   layer.output.Allocate(capacity * outputs * side * side);
   CheckDnn(cudnnCreateTensorDescriptor(&input_desc));
   CheckDnn(cudnnCreateTensorDescriptor(&output_desc));
@@ -136,7 +139,7 @@ Model::~Model() {
   cublasDestroy(blas);
 }
 
-std::vector<float> Model::Init(int capacity, int seed) {
+void Model::Init(int capacity) {
   CheckBlas(cublasCreate(&blas));
   CheckBlas(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH));
   CheckDnn(cudnnCreate(&dnn));
@@ -147,46 +150,54 @@ std::vector<float> Model::Init(int capacity, int seed) {
   CheckDnn(cudnnSetActivationDescriptor(relu_desc, CUDNN_ACTIVATION_RELU,
                                         CUDNN_PROPAGATE_NAN, 0));
 
-  std::mt19937 rng(seed);
-  std::vector<float> initial;
-  conv[0].Init(capacity, 3, 32, 32, true, initial, rng);
-  conv[1].Init(capacity, 32, 64, 16, true, initial, rng);
-  conv[2].Init(capacity, 64, 128, 8, false, initial, rng);
-  conv[3].Init(capacity, 128, 128, 8, false, initial, rng);
-  conv[4].Init(capacity, 128, 128, 8, true, initial, rng);
-  linear1.Init(flattened, features, initial, rng);
-  gamma = initial.size();
+  // Offset of the next layer in the flat parameter array.
+  int offset = 0;
+  conv[0].Init(capacity, 3, 32, 32, true, offset);
+  conv[1].Init(capacity, 32, 64, 16, true, offset);
+  conv[2].Init(capacity, 64, 128, 8, false, offset);
+  conv[3].Init(capacity, 128, 128, 8, false, offset);
+  conv[4].Init(capacity, 128, 128, 8, true, offset);
+  linear1.Init(flattened, features, offset);
+  gamma = offset;
   beta = gamma + features;
-  initial.resize(beta, 1);
-  initial.resize(beta + features, 0);
-  linear2.Init(features, 256, initial, rng);
-  linear3.Init(256, classes, initial, rng);
-
-  parameter_count = initial.size();
+  offset = beta + features;
+  linear2.Init(features, 256, offset);
+  linear3.Init(256, classes, offset);
+  parameter_count = offset;
   if (parameter_count != checkpoint_floats) {
-    throw std::runtime_error("Unexpected parameter count");
+    throw std::runtime_error("Checkpoint layout does not match model");
   }
   parameters.Allocate(parameter_count);
-  parameters.Upload(initial.data(), parameter_count);
-  AllocateBuffers(capacity);
-  return initial;
+  linear1.output.Allocate(capacity * features);
+  norm.Init(capacity);
+  linear2.output.Allocate(capacity * 256);
+  linear3.output.Allocate(capacity * classes);
 }
 
-void Model::AllocateBuffers(int capacity) {
+std::vector<float> Model::InitForTraining(int capacity, int seed, bool fused) {
+  Init(capacity);
+  std::mt19937 rng(seed);
+  std::vector<float> initial(parameter_count, 0);
+  for (const auto& convolution : conv) {
+    convolution.layer.InitWeights(initial.data(), rng);
+  }
+  linear1.InitWeights(initial.data(), rng);
+  std::fill(initial.begin() + gamma, initial.begin() + beta, 1);
+  linear2.InitWeights(initial.data(), rng);
+  linear3.InitWeights(initial.data(), rng);
+  parameters.Upload(initial.data(), parameter_count);
+
   gradients.Allocate(parameter_count);
   velocity.Allocate(parameter_count);
   CheckCuda(cudaMemset(velocity.data, 0, parameter_count * sizeof(float)));
-  linear1.output.Allocate(capacity * features);
-  norm.Init(capacity);
+  loss.Init(capacity, fused);
   norm_grad.Allocate(capacity * features);
-  linear2.output.Allocate(capacity * 256);
-  linear3.output.Allocate(capacity * classes);
-  loss.Init(capacity);
   first_grad.Allocate(capacity * 128 * 8 * 8);
   second_grad.Allocate(capacity * 128 * 8 * 8);
   pool_grad.Allocate(capacity * 32 * 32 * 32);
   ones.Allocate(capacity);
   ones.Upload(std::vector<float>(capacity, 1).data(), capacity);
+  return initial;
 }
 
 void Model::ConvForward(Convolution& conv_layer, const float* input,
@@ -242,8 +253,7 @@ void Model::ConvBackward(Convolution& conv_layer, const float* input,
   }
 }
 
-// cuBLAS sees each sample as one column. Weights are stored as [out][in] on
-// disk.
+// cuBLAS sees samples as columns and weights as a transposed matrix.
 void Model::Gemm(int m, int n, int k, const float* a, const float* b,
                  float* out, cublasOperation_t op_a, cublasOperation_t op_b) {
   const int lda = op_a == CUBLAS_OP_N ? m : k;
