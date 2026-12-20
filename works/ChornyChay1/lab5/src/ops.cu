@@ -158,17 +158,37 @@ __global__ void LossBackward(const float* probabilities, const float* labels,
   }
 }
 
-__global__ void Argmax(const float* logits, int count, float* predictions) {
-  const int row = blockIdx.x * blockDim.x + threadIdx.x;
-  if (row < count) {
-    const float* scores = logits + row * classes;
-    int best = 0;
-    for (int i = 1; i < classes; ++i) {
-      if (scores[i] > scores[best]) {
-        best = i;
+constexpr int argmax_threads = 128;
+
+// One block per sample. Keep the smallest class index on ties.
+__global__ void Argmax(const float* logits, float* predictions) {
+  __shared__ float values[argmax_threads];
+  __shared__ int indices[argmax_threads];
+
+  const int row = blockIdx.x;
+  const int column = threadIdx.x;
+  const float* scores = logits + row * classes;
+  const float value = column < classes ? scores[column] : -INFINITY;
+  values[column] = isnan(value) ? -INFINITY : value;
+  indices[column] = column;
+  __syncthreads();
+
+  for (int step = argmax_threads / 2; step > 0; step /= 2) {
+    if (column < step) {
+      const int other = column + step;
+      const float current = values[column];
+      const float candidate = values[other];
+      if (candidate > current ||
+          (candidate == current && indices[other] < indices[column])) {
+        values[column] = candidate;
+        indices[column] = indices[other];
       }
     }
-    predictions[row] = best;
+    __syncthreads();
+  }
+  if (column == 0) {
+    // Preserve the serial comparison behavior when the first score is NaN.
+    predictions[row] = isnan(scores[0]) ? 0 : indices[0];
   }
 }
 }  // namespace
@@ -231,6 +251,6 @@ void CrossEntropy::Compute(const float* logits, const float* labels, int count,
 }
 
 void Predict(const float* logits, int count, float* predictions) {
-  Argmax<<<Blocks(count), block_size>>>(logits, count, predictions);
+  Argmax<<<count, argmax_threads>>>(logits, predictions);
   CheckCuda(cudaGetLastError());
 }
